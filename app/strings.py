@@ -170,7 +170,58 @@ TEXT: dict[str, str] = {
     "error_archive_failed": "Folio could not save this document to the archive. Check the free disk space and try again.",
     "error_ai_provider_not_ready": "The AI helper is not ready in this version. Folio used the built-in rules.",
     "error_ai_bad_reply": "The AI helper gave an answer Folio could not use. Folio used the built-in rules.",
+    # Find a Document (Phase 4)
+    "find_heading": "Find a Document",
+    "find_search_label": "Search the archive",
+    "find_search_placeholder": "Type a word or phrase",
+    "find_search_button": "Search",
+    "find_filter_department": "Department",
+    "find_filter_year": "Year",
+    "find_filter_type": "Document type",
+    "find_filter_all": "All",
+    "find_prompt": "Type a word and choose Search.",
+    "find_no_results": "No documents match. Try another word or use fewer filters.",
+    "find_results_count": "Pages found: {count}",
+    "find_page_ref": "Page {page}",
+    "find_untitled": "Untitled document",
+    # Document viewer (Phase 4)
+    "viewer_heading": "Document",
+    "viewer_archive_path": "Saved at: {path}",
+    "viewer_open_folder": "Open Folder",
+    "viewer_back": "Back to Results",
+    "viewer_history_heading": "History",
+    "viewer_history_entry": "{label} · {at}",
+    "viewer_no_pages": "There are no pages to show for this document.",
+    "viewer_image_missing": "The page image is not there. Check the archive file and try again.",
+    "history_stage_received": "Added to Folio",
+    "history_stage_enhanced": "Pages cleaned",
+    "history_stage_read": "Text read",
+    "history_stage_suggested": "Name suggested",
+    "history_stage_awaiting_review": "Review started",
+    "history_stage_review_edited": "Review details saved",
+    "history_stage_ocr_selected": "Page text chosen",
+    "history_stage_archived": "Approved and archived",
+    "history_stage_rejected": "Rejected",
+    "history_stage_other": "Recorded",
+    # Phase 4 errors and command line
+    "error_search_failed": "Folio could not search the archive. Please try again.",
+    "error_rebuild_failed": "Folio could not rebuild the search index. Please try again.",
+    "error_document_not_archived": "This document is not in the archive yet. Approve it first.",
+    "error_document_preview_failed": "Folio could not show this document. Check that the archive file is still there and try again.",
+    "cli_rebuild_usage": "Use: folio rebuild-index --user NAME",
+    "cli_user_prompt": "Supervisor name: ",
+    "cli_pin_prompt": "PIN: ",
+    "cli_rebuild_supervisor_only": "You need a supervisor to rebuild the search index.",
+    "cli_rebuild_done": "Search index rebuilt. Pages indexed: {count}",
 }
+
+
+def history_label(stage: str) -> str:
+    """Plain label for a provenance stage."""
+    key = f"history_stage_{stage}"
+    if key in TEXT:
+        return TEXT[key]
+    return TEXT["history_stage_other"]
 
 
 def t(key: str, **kwargs: object) -> str:

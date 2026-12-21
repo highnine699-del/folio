@@ -1,6 +1,6 @@
 # Folio Security Notes
 
-Security as built through Phase 2. Later phases add connectors, encryption and backup.
+Security as built through Phase 4. Later phases add connectors, encryption and backup.
 
 ## Roles
 
@@ -34,8 +34,9 @@ Security as built through Phase 2. Later phases add connectors, encryption and b
   and time.
 - Phase 0 writes `admin` rows for user creation, PIN reset, sign-in and failed
   sign-in, and a `change` row for cancelling a job.
-- Search queries are not stored. Document opening and export will write
-  `read` rows from Phase 4.
+- Search queries are not stored and never written to the log. Opening a
+  document writes a `read` row `open_document` (Pages and text, and the
+  Phase 4 viewer). Export writes `read` rows in a later phase.
 - The audit log is read only by supervisors (`read_audit_log`).
 
 ## Intake and originals (Phase 1)
@@ -113,6 +114,33 @@ Security as built through Phase 2. Later phases add connectors, encryption and b
   while the provider is `none`.
 - No document text, PIN or token is written to the log by the suggestion or
   archive code.
+
+## Search and viewing (Phase 4)
+
+- Search and viewing use `search_documents` (operator and supervisor; the
+  system actor is refused). Rebuilding the search index uses
+  `rebuild_search_index` (supervisor only) and writes a `change` audit row
+  `rebuild_search_index`.
+- Search never writes an audit row and the query text is never logged. Only
+  the page hit, its snippet and the open action reach the user; nothing
+  leaves the computer.
+- Queries are split into plain words (`\w+`), capped at 24 words and 80
+  characters, and every word is quoted before it reaches FTS5. All filters
+  and the query are bound parameters. Punctuation, quotes and FTS keywords
+  cannot change the SQL or raise an error.
+- The `pages_fts` index holds only the chosen OCR text of archived pages.
+  Documents that are not archived, rejected documents and file paths are
+  not in the index.
+- Opening a document in the viewer writes one `read` audit row
+  `open_document` with target `document:<id>` and a success does not expose
+  the file content. If the archived file and the derivative PDF are both
+  missing, the user gets a plain error and no audit row.
+- `folio rebuild-index` never accepts a PIN as a command line argument
+  (shell history would keep it); it reads the PIN with `getpass` and signs
+  in through `UserService.sign_in` with the normal lockout.
+- The viewer shows page PNGs made in memory from the archived PDF; it does
+  not write page images to disk. Open Folder only asks the desktop to open
+  the archive folder.
 
 ## Known limits (important)
 

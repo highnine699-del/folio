@@ -371,5 +371,65 @@ and any new dependency.
   the imported document has a suggested title. The new tests are in
   `tests/unit/test_suggest.py`, `test_review.py` and `test_review_ui.py`.
 
+## Phase 4 — Search and viewing
+
+### D-035 Search index: `pages_fts` filled on archive and rebuilt by command
+- `pages_fts` stays the regular FTS5 table from `0001_initial` (one row per
+  page, rowid = `pages.id`, text = the chosen OCR text). No new migration.
+- `ArchiveService._write_records` also replaces the `pages_fts` row of every
+  page of the document inside the same transaction as the `ARCHIVED` status,
+  the provenance row and the audit row. A failed approval therefore leaves
+  no index row either.
+- `SearchService.rebuild_index` (supervisor only) clears `pages_fts` and
+  refills it from every `ARCHIVED` document in one transaction, then writes
+  the `change` audit row `rebuild_search_index` with target `pages_fts`.
+  It returns the number of indexed pages.
+- `app/cli.py` adds `folio rebuild-index --user NAME`. The PIN is read with
+  `getpass` (never a flag), the user signs in through `UserService.sign_in`,
+  an operator is refused with a plain message, and the command prints the
+  page count. `app.main.main` hands `rebuild-index` to the command line
+  before any Qt window is created.
+
+### D-036 Search queries are plain words and never reach FTS syntax
+- `app/services/search_index.py` pulls `\w+` words from the query, removes
+  repeats, caps at 24 words and 80 characters, quotes each word and joins
+  them with an implicit AND. An empty query returns no hits. Punctuation,
+  quotes and FTS keywords can therefore never break the query.
+- Snippets come from SQLite `snippet()` with private control-character
+  markers. The service strips them for the plain `snippet` and turns them
+  into bold, underlined rich text for `snippet_html` after HTML escaping.
+- Matches are ordered by `bm25(pages_fts)`, then newest document, then page
+  number. Only `ARCHIVED` documents are returned. Filters (department, year
+  from the start of `doc_date`, document type) are exact matches; empty or
+  `All` values mean no filter.
+- Search never writes an audit row and the query is never logged.
+
+### D-037 Document viewer reads the archive file
+- `SearchService.get_document` (action `search_documents`) returns plain
+  `DocumentView` data: title, fields, archive path, folder, one `ViewerPage`
+  per page (page number, chosen OCR text, PNG bytes rendered with PyMuPDF at
+  120 dpi) and the `HistoryEntry` list from `provenance_log` with plain stage
+  labels from `app/strings.py`.
+- The PDF is the archived copy under the archive root; if that file is gone,
+  the derivative `searchable.pdf` is used. If neither opens, the user gets
+  the plain `error_document_preview_failed` message.
+- A successful open writes one `read` audit row `open_document` with target
+  `document:<id>`. Documents that are not `ARCHIVED` are refused with
+  `error_document_not_archived`.
+
+### D-038 Find and viewer screens
+- The home Find a Document button now opens `FindScreen`
+  (`app/ui/screens/find.py`). It has a search box with a Search button, three
+  filter lists (Department, Year, Document type; first item `All`), a result
+  list of rich-text previews (title, meta, page number, highlighted snippet),
+  plain empty and error lines, and Back to Home. Changing a filter re-runs the
+  current search. Clicking a result emits `open_document(document_id, page_no)`.
+- `MainWindow.open_viewer` shows `DocumentViewerScreen`
+  (`app/ui/screens/viewer.py`): title and fields, archive path, page image
+  from the service PNG bytes, page text, Previous/Next page, Open Folder
+  (desktop opens the archive folder), the history list with plain labels, and
+  Back to Results. It opens at the page that matched the search.
+- `PLACEHOLDER_TITLES` now holds only `letters` and `ask`.
+
 ## Later phases
 (none yet)

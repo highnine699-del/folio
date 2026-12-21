@@ -268,3 +268,43 @@ option that fits the specification.
   provenance, not the audit target). Approval writes the `change` row
   `approve_document` with the archive path as target in the same transaction
   as the archive record.
+
+## Phase 4 — Search and viewing
+
+### A-035 Only archived documents are searchable
+- The specification says the search index is filled from selected OCR text
+  of archived documents. A suggested or awaiting-review document therefore
+  gives no hits until a supervisor approves it.
+- A page whose chosen OCR text is empty is indexed as empty text; the page
+  row exists but no word can match it.
+
+### A-036 Query words and limits
+- Section 16.6 does not fix query parsing. Folio splits the query into words
+  (`\w+`, Unicode), removes repeats, quotes every word for FTS5, and joins
+  them with AND. The limits (24 words, 80 characters, 14 snippet tokens,
+  200 hits at most, default limit 20) are implementation choices so that a
+  pasted page of text cannot make a query too heavy.
+- `doc_date` is stored as `YYYY-MM-DD`, so the year filter is the first four
+  characters. Filter values are exact matches taken from the archive; there
+  is no free-text filter box in Phase 4.
+
+### A-037 Viewer details
+- Page images are rendered from the archived PDF on each open at 120 dpi and
+  passed to the screen as PNG bytes; they are not stored on disk.
+- The viewer shows the page image and the chosen OCR text side by side in one
+  scroll area (image above text). It opens on the page of the search hit.
+- The history list shows each `provenance_log` row in order with a plain
+  stage label and a date (`YYYY-MM-DD`). Unknown stages show "Recorded".
+- `open_document` is used for the read audit action in both the reading
+  screen and the viewer; the target is `document:<id>`. Search queries are
+  never written to the audit log or to the log file.
+
+### A-038 Command line rebuild
+- `folio rebuild-index` needs `--user NAME` (or prompts for the name) and
+  always asks for the PIN with `getpass`; there is no `--pin` flag so the PIN
+  does not land in shell history.
+- Exit codes: 0 done, 1 refused or failed (with a plain message), 2 bad
+  arguments (with the usage line).
+- Rebuilding the index is not in the UI in Phase 4; it is a supervisor
+  command. No new permission rows were needed: `search_documents` and
+  `rebuild_search_index` already exist in the 16.6 matrix.

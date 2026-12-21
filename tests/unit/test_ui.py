@@ -48,7 +48,7 @@ def test_each_other_home_button_opens_a_placeholder_and_returns_home(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
     window.show()
-    for key in ("find", "letters", "ask"):
+    for key in ("letters", "ask"):
         qtbot.mouseClick(window.home.buttons[key], Qt.MouseButton.LeftButton)
         placeholder = window.placeholders[key]
         assert window.current_screen() is placeholder

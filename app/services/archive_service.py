@@ -27,6 +27,7 @@ from app.db.models import (
     DocumentFile,
     DocumentSourceRange,
     Page,
+    PageOcrResult,
     ProvenanceLog,
     SourceFile,
     utcnow,
@@ -34,6 +35,7 @@ from app.db.models import (
 from app.errors import FolioError, NotFoundError, ValidationError
 from app.pipeline import ocr, receive, suggest
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
+from app.services.search_index import set_page_text
 from app.services.settings_service import SettingsService
 
 logger = logging.getLogger("folio.archive")
@@ -310,3 +312,21 @@ class ArchiveService:
                     at=now,
                 )
             )
+            # Index the chosen OCR text of each page for search (same transaction).
+            page_rows = (
+                session.query(Page.id, Page.selected_ocr)
+                .filter(Page.document_id == document_id)
+                .order_by(Page.page_no)
+                .all()
+            )
+            for page_id, selected in page_rows:
+                variant = selected if selected in ("original", "enhanced") else "original"
+                ocr_row = (
+                    session.query(PageOcrResult.text)
+                    .filter(PageOcrResult.page_id == page_id)
+                    .filter(PageOcrResult.variant == variant)
+                    .first()
+                )
+                set_page_text(
+                    session, page_id, ocr_row[0] if ocr_row is not None else ""
+                )

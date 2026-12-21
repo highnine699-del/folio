@@ -7,15 +7,16 @@ from typing import Any
 
 from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
+from app.ui.screens.find import FindScreen
 from app.ui.screens.home import HomeScreen
 from app.ui.screens.placeholders import PlaceholderScreen
 from app.ui.screens.reading import ReadingScreen
 from app.ui.screens.review import ReviewScreen
 from app.ui.screens.scan import ScanScreen
+from app.ui.screens.viewer import DocumentViewerScreen
 from app.ui.strings import t
 
 PLACEHOLDER_TITLES: dict[str, str] = {
-    "find": "placeholder_find_title",
     "letters": "placeholder_letters_title",
     "ask": "placeholder_ask_title",
 }
@@ -33,15 +34,18 @@ class MainWindow(QMainWindow):
         watching: bool = False,
         reading: Any = None,
         review: Any = None,
+        search: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
         self.resize(1024, 720)
         self._reading_service = reading
         self._review_service = review
+        self._search_service = search
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
+        self._viewer_screen: DocumentViewerScreen | None = None
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
@@ -62,6 +66,11 @@ class MainWindow(QMainWindow):
         self.scan.open_review.connect(self.open_review)
         self.stack.addWidget(self.scan)
 
+        self.find = FindScreen(search=search, actor=actor)
+        self.find.back_requested.connect(self.go_home)
+        self.find.open_document.connect(self.open_viewer)
+        self.stack.addWidget(self.find)
+
         self.placeholders: dict[str, PlaceholderScreen] = {}
         for key, title_key in PLACEHOLDER_TITLES.items():
             screen = PlaceholderScreen(title_key)
@@ -74,6 +83,10 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.scan)
             self.scan.refresh_jobs()
             self.scan.add_button.setFocus()
+            return
+        if key == "find":
+            self.stack.setCurrentWidget(self.find)
+            self.find.refresh()
             return
         screen = self.placeholders.get(key)
         if screen is None:
@@ -103,6 +116,21 @@ class MainWindow(QMainWindow):
         screen = ReviewScreen(self._review_service, self._actor, document_id)
         screen.back_requested.connect(lambda: self.open_section("scan"))
         self._review_screen = screen
+        self.stack.addWidget(screen)
+        self.stack.setCurrentWidget(screen)
+        screen.back_button.setFocus()
+
+    def open_viewer(self, document_id: int, page_no: int = 1) -> None:
+        if self._search_service is None or self._actor is None:
+            return
+        if self._viewer_screen is not None:
+            self.stack.removeWidget(self._viewer_screen)
+            self._viewer_screen.deleteLater()
+        screen = DocumentViewerScreen(
+            self._search_service, self._actor, document_id, page_no
+        )
+        screen.back_requested.connect(lambda: self.open_section("find"))
+        self._viewer_screen = screen
         self.stack.addWidget(screen)
         self.stack.setCurrentWidget(screen)
         screen.back_button.setFocus()

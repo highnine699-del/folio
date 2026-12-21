@@ -17,6 +17,7 @@ from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
 from app.services.reading_service import ReadingService
 from app.services.review_service import ReviewService
+from app.services.search_service import SearchService
 from app.services.settings_service import SettingsService
 from app.services.user_service import UserService
 from app.ui.main_window import MainWindow
@@ -40,6 +41,7 @@ class AppContext:
     reading: ReadingService
     archive: ArchiveService
     review: ReviewService
+    search: SearchService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -68,6 +70,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     reading = ReadingService(factory, config, settings, audit)
     archive = ArchiveService(factory, config, settings)
     review = ReviewService(factory, config, settings, audit, archive)
+    search = SearchService(factory, config, settings, audit)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -82,6 +85,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         reading=reading,
         archive=archive,
         review=review,
+        search=search,
         runner=runner,
         tasks=tasks,
         theme=theme,
@@ -105,6 +109,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         watching=watcher.running,
         reading=context.reading,
         review=context.review,
+        search=context.search,
     )
     windows.append(main_window)
     main_window.show()
@@ -128,6 +133,11 @@ def _show_sign_in(context: AppContext, windows: list) -> SignInScreen:
 
 def main(argv: list[str] | None = None) -> int:
     """Start Folio. Shows first-run setup when no user exists yet."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("rebuild-index", "rebuild_index"):
+        from app.cli import run_rebuild_index
+
+        return run_rebuild_index(args[1:])
     from PySide6.QtWidgets import QApplication
 
     app = QApplication(list(sys.argv if argv is None else argv))

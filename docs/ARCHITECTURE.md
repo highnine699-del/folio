@@ -1,7 +1,7 @@
 # Folio Architecture
 
 Folio is a Windows desktop app built with Python and PySide6. This page
-describes what exists after Phase 2 and how the parts fit together.
+describes what exists after Phase 4 and how the parts fit together.
 
 ## Layers (top to bottom)
 
@@ -27,7 +27,9 @@ The layering rule is checked by `tests/unit/test_layering.py`: `app/services`,
 
 ```
 app/
-  main.py              entry point: build_context() and main()
+  main.py              entry point: build_context() and main(); hands
+                       `rebuild-index` to app/cli.py before Qt starts
+  cli.py               `folio rebuild-index --user NAME` (PIN via getpass)
   config.py            AppConfig, data folders, default settings
   logging_setup.py     rotating log file at <data root>/logs/folio.log
   errors.py            typed errors with a plain message and retryable flag
@@ -50,6 +52,15 @@ app/
                          enhance and read stages
     reading_service.py   open_document: page images, both OCR texts,
                          confidence, chosen variant, low-confidence flag
+    review_service.py    Review Studio: item, edit fields, choose OCR text,
+                         reject; approve delegates to ArchiveService
+    archive_service.py   approve: verify original, rebuild searchable PDF,
+                         copy into the folder tree, write archive rows and
+                         the page search index in one transaction
+    search_index.py      FTS5 helpers: query words and MATCH expression,
+                         snippet markers, per-page index rows, rebuild
+    search_service.py    search, list_filters, get_document (viewer pages,
+                         history, read audit), rebuild_index
   pipeline/
     receive.py           file kinds, SHA-256, verified copy, read-only,
                          verify_original
@@ -65,13 +76,17 @@ app/
   ui/
     strings.py         re-exports app.strings
     theme.py           ThemeManager: text size and high contrast
-    main_window.py     QStackedWidget: home, scan, pages and text, placeholders
+    main_window.py     QStackedWidget: home, scan, pages and text, review,
+                       find, viewer, placeholders
     screens/
       signin.py        name and PIN sign-in with lockout
       home.py          four big buttons + recent activity
       scan.py          Scan or Add Papers: drag and drop, jobs, cancel,
-                       See Pages
+                       See Pages, Review Document
       reading.py       original and cleaned page with the text and confidence
+      review.py        Review Studio: suggestions, OCR choice, approve/reject
+      find.py          Find a Document: query, filters, result previews
+      viewer.py        document viewer: page image, text, history, folder
       placeholders.py  "not ready yet" screens with Back to Home
       first_run.py     two-step first-run setup wizard
 tests/
@@ -202,6 +217,30 @@ After the `record` stage, the same job runs two more stages:
    `approve_document` audit row. If the transaction fails the copied file is
    removed.
 4. `archive_root` is a setting; when empty, `<data root>/archive` is used.
+
+## Search and viewing flow (Phase 4)
+
+1. Approving a document (`ArchiveService._write_records`) also replaces the
+   `pages_fts` row of every page inside the same transaction: rowid is the
+   page id and the text is the chosen OCR text. No new table or migration.
+2. Find a Document (`app/ui/screens/find.py`) calls
+   `SearchService.list_filters` for the filter choices and
+   `SearchService.search` for words typed in the box. `search_index`
+   turns the query into quoted words joined with AND; SQLite `snippet()`
+   gives the preview text with the matches marked. Only `ARCHIVED`
+   documents are returned, with optional department, year and type filters.
+   Search writes no audit row and the query is not logged.
+3. Clicking a hit calls `SearchService.get_document`: the archived PDF (or
+   the derivative `searchable.pdf` if the archive copy is gone) is rendered
+   page by page to PNG bytes with PyMuPDF, the chosen OCR text and the
+   provenance history are read, and one `read` audit row `open_document` is
+   written. The viewer (`app/ui/screens/viewer.py`) opens on the hit page and
+   offers Previous/Next page, Open Folder, history with plain stage labels
+   and Back to Results.
+4. `SearchService.rebuild_index` (supervisor only) clears `pages_fts` and
+   refills it from all archived documents; it writes a `change` audit row
+   `rebuild_search_index`. `folio rebuild-index --user NAME` signs the
+   supervisor in with a PIN from `getpass` and runs it.
 
 ## Error handling
 
