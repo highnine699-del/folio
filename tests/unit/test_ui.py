@@ -32,11 +32,23 @@ def test_home_screen_has_four_plain_buttons(qtbot):
     assert all(b.objectName() == "homeButton" for b in buttons.values())
 
 
-def test_each_home_button_opens_a_placeholder_and_returns_home(qtbot):
+def test_scan_button_opens_the_scan_screen_and_returns_home(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
     window.show()
-    for key in ("scan", "find", "letters", "ask"):
+    qtbot.mouseClick(window.home.buttons["scan"], Qt.MouseButton.LeftButton)
+    assert window.current_screen() is window.scan
+    assert window.scan.ready is False
+    assert window.scan.add_button.isEnabled() is False
+    qtbot.mouseClick(window.scan.back_button, Qt.MouseButton.LeftButton)
+    assert window.current_screen() is window.home
+
+
+def test_each_other_home_button_opens_a_placeholder_and_returns_home(qtbot):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    for key in ("find", "letters", "ask"):
         qtbot.mouseClick(window.home.buttons[key], Qt.MouseButton.LeftButton)
         placeholder = window.placeholders[key]
         assert window.current_screen() is placeholder

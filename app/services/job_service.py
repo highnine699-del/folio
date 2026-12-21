@@ -30,6 +30,9 @@ class JobInfo:
     current_stage: str | None
     source_file_id: int | None
     created_at: str
+    document_id: int | None = None
+    duplicate_of_document_id: int | None = None
+    message: str | None = None
 
 
 @dataclass(frozen=True)

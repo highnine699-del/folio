@@ -1,0 +1,269 @@
+"""Scan or Add Papers: drop files in, see live jobs, cancel a job.
+
+The screen calls services only. Background runs go through the ``tasks``
+callable passed in by the composition root, so the window stays usable.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.errors import FolioError
+from app.ui.strings import t
+
+logger = logging.getLogger("folio.ui")
+
+
+class ScanScreen(QWidget):
+    back_requested = Signal()
+
+    def __init__(
+        self,
+        ingest: Any = None,
+        tasks: Callable[..., Any] | None = None,
+        actor: Any = None,
+        scan_folder: str | None = None,
+        watching: bool = False,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("scanScreen")
+        self.setAcceptDrops(True)
+        self.ingest = ingest
+        self.tasks = tasks
+        self.actor = actor
+        self.scan_folder = scan_folder
+        self.watching = watching
+        self._results: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._last_message_job_id: int | None = None
+        self.ready = ingest is not None and tasks is not None and actor is not None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 28, 32, 28)
+        layout.setSpacing(14)
+
+        heading = QLabel(t("scan_heading"))
+        heading.setObjectName("heading")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+
+        self.hint_label = QLabel(t("scan_hint"))
+        self.hint_label.setObjectName("mutedText")
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
+
+        folder_text = self.scan_folder or ""
+        self.folder_label = QLabel(t("scan_folder_label", path=folder_text))
+        self.folder_label.setWordWrap(True)
+        layout.addWidget(self.folder_label)
+
+        self.watch_label = QLabel(
+            t("scan_watching") if watching else t("scan_not_watching")
+        )
+        self.watch_label.setObjectName("mutedText")
+        self.watch_label.setWordWrap(True)
+        layout.addWidget(self.watch_label)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(12)
+        self.add_button = QPushButton(t("scan_add_files"))
+        self.add_button.clicked.connect(self.choose_files)
+        self.folder_button = QPushButton(t("scan_import_folder"))
+        self.folder_button.clicked.connect(self.choose_folder)
+        self.cancel_button = QPushButton(t("scan_cancel_job"))
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_selected)
+        self.back_button = QPushButton(t("scan_back"))
+        self.back_button.setObjectName("backButton")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        for button in (self.add_button, self.folder_button, self.cancel_button):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        buttons.addWidget(self.back_button)
+        layout.addLayout(buttons)
+
+        self.message_label = QLabel("")
+        self.message_label.setObjectName("messageText")
+        self.message_label.setWordWrap(True)
+        layout.addWidget(self.message_label)
+
+        jobs_heading = QLabel(t("scan_jobs_heading"))
+        jobs_heading.setObjectName("subheading")
+        layout.addWidget(jobs_heading)
+
+        self.jobs_list = QListWidget()
+        self.jobs_list.setObjectName("jobList")
+        self.jobs_list.itemSelectionChanged.connect(self._selection_changed)
+        layout.addWidget(self.jobs_list, 1)
+
+        self.empty_label = QLabel(t("scan_jobs_empty"))
+        self.empty_label.setObjectName("mutedText")
+        layout.addWidget(self.empty_label)
+
+        self.add_button.setEnabled(self.ready)
+        self.folder_button.setEnabled(self.ready)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    # -- drag and drop ---------------------------------------------------
+    def dragEnterEvent(self, event) -> None:
+        if self.ready and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        if self.ready and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        if not self.ready:
+            event.ignore()
+            return
+        paths = [
+            url.toLocalFile()
+            for url in event.mimeData().urls()
+            if url.isLocalFile() and url.toLocalFile()
+        ]
+        if paths:
+            self.add_files(paths)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    # -- actions ---------------------------------------------------------
+    def choose_files(self) -> None:
+        if not self.ready:
+            return
+        paths, _selected = QFileDialog.getOpenFileNames(
+            self, t("scan_file_dialog_title"), "", t("scan_file_filter")
+        )
+        if paths:
+            self.add_files(paths)
+
+    def choose_folder(self) -> None:
+        if not self.ready:
+            return
+        folder = QFileDialog.getExistingDirectory(self, t("scan_folder_dialog_title"))
+        if folder:
+            self.import_folder(folder)
+
+    def add_files(self, paths: list[str]) -> None:
+        if not self.ready:
+            return
+        self.message_label.setText(t("scan_importing"))
+        for path in paths:
+            self.tasks(self._import_one, path)
+
+    def import_folder(self, folder: str) -> None:
+        if not self.ready:
+            return
+        self.message_label.setText(t("scan_importing"))
+        self.tasks(self._import_folder_worker, folder)
+
+    def _import_one(self, path: str) -> None:
+        try:
+            job = self.ingest.import_file(self.actor, str(path))
+            self._results.put(("job", job))
+        except FolioError as exc:
+            self._results.put(("error", exc.message))
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Import task failed")
+            self._results.put(("error", t("error_job_failed")))
+
+    def _import_folder_worker(self, folder: str) -> None:
+        try:
+            jobs = self.ingest.import_folder(self.actor, str(folder))
+            self._results.put(("jobs", jobs))
+        except FolioError as exc:
+            self._results.put(("error", exc.message))
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Folder import task failed")
+            self._results.put(("error", t("error_job_failed")))
+
+    def cancel_selected(self) -> None:
+        if not self.ready:
+            return
+        item = self.jobs_list.currentItem()
+        if item is None:
+            return
+        job_id = item.data(Qt.ItemDataRole.UserRole)
+        if job_id is None:
+            return
+        try:
+            self.ingest.cancel_job(self.actor, int(job_id))
+        except FolioError as exc:
+            self.message_label.setText(exc.message)
+        self.refresh_jobs()
+
+    # -- refresh and polling ---------------------------------------------
+    def _tick(self) -> None:
+        self.process_results()
+        self.refresh_jobs()
+
+    def process_results(self) -> None:
+        while True:
+            try:
+                kind, payload = self._results.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "error":
+                self.message_label.setText(str(payload))
+            elif kind == "job":
+                if payload.message:
+                    self.message_label.setText(payload.message)
+                    self._last_message_job_id = payload.id
+                self.refresh_jobs()
+            elif kind == "jobs":
+                self.refresh_jobs()
+
+    def refresh_jobs(self) -> list[Any]:
+        if not (self.ingest is not None and self.actor is not None):
+            return []
+        try:
+            jobs = self.ingest.list_jobs(self.actor, limit=50)
+        except FolioError as exc:
+            self.message_label.setText(exc.message)
+            return []
+        self.jobs_list.blockSignals(True)
+        self.jobs_list.clear()
+        for job in jobs:
+            name = Path(job.source_ref).name if job.source_ref else ""
+            status = t(f"job_status_{job.status}")
+            line = f"{name} \u2014 {status}"
+            if job.message:
+                line += f"\n{job.message}"
+            item = QListWidgetItem(line)
+            item.setData(Qt.ItemDataRole.UserRole, job.id)
+            self.jobs_list.addItem(item)
+        self.jobs_list.blockSignals(False)
+        self.empty_label.setVisible(not jobs)
+        self.cancel_button.setEnabled(False)
+        if jobs and jobs[0].id != self._last_message_job_id:
+            self._last_message_job_id = jobs[0].id
+            self.message_label.setText(jobs[0].message or "")
+        return jobs
+
+    def _selection_changed(self) -> None:
+        self.cancel_button.setEnabled(self.ready and self.jobs_list.currentItem() is not None)

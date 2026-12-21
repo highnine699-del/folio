@@ -38,6 +38,37 @@ Phase 0 security as built. Later phases add connectors, encryption and backup.
   `read` rows from Phase 4.
 - The audit log is read only by supervisors (`read_audit_log`).
 
+## Intake and originals (Phase 1)
+
+- A source file is never changed or deleted. The app copies it to a
+  `.part` file, checks the copy's SHA-256 against the source, and only then
+  moves the copy into `originals/<sha256><ext>`. That stored original is made
+  read-only (mode 0o444).
+- Every import records `source_files.sha256` and a `provenance_log` row that
+  carries the same hash. A duplicate import stores no second original and
+  keeps one `source_files` row.
+- `IngestService.verify_source_file` re-checks a stored original against its
+  recorded hash and updates `last_verified_at`. Review (Phase 3) and export
+  (Phase 4) call it again before they act.
+- Failures (copy mismatch, damaged file, password-protected PDF) leave a
+  failed job with a plain message and no partial `source_files`, `documents`,
+  `pages`, range or provenance rows.
+- The scan folder watcher imports as the system actor with `source="folder"`.
+  The system actor may import and view jobs but may not cancel a job.
+- Cancelling an import job only changes its status and adds a `cancelled`
+  event. An unfinished copy made by that job is removed; committed originals
+  and the user's source file are never touched.
+
+### Local session actor (temporary)
+
+- There is no sign-in screen yet. `app/main.py` opens the main window with
+  `UserService.start_local_session()`, which returns the first supervisor as
+  the current actor. It is allowed only without a signed-in actor.
+- This means anyone who can open the app on the computer has the first
+  supervisor's permissions until a sign-in screen replaces it. It relies on
+  the same limit as PINs: a local administrator can already read the database.
+- Replace this with a sign-in screen before real institutional data is used.
+
 ## Logs
 
 - The rotating log file is `<data root>/logs/folio.log`.

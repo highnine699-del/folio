@@ -64,11 +64,18 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     "sign_in": _row(True, True, True),
     "check_first_run": _row(True, True, True),
     "complete_first_run": _row(True, True, True),
+    # Phase 1 additions; see docs/ASSUMPTIONS.md.
+    "verify_original": _row(True, True, True),
+    # Opens the local session for the first supervisor while there is no
+    # sign-in screen yet. Only allowed without a signed-in actor.
+    "start_local_session": _row(False, False, False),
 }
 
-# Actions that may be called without an actor: sign-in and first-run setup
-# happen before any user is signed in.
-ANONYMOUS_ACTIONS = frozenset({"sign_in", "check_first_run", "complete_first_run"})
+# Actions that may be called without an actor: sign-in, first-run setup and
+# opening the local session happen before any user is signed in.
+ANONYMOUS_ACTIONS = frozenset(
+    {"sign_in", "check_first_run", "complete_first_run", "start_local_session"}
+)
 
 
 def check_permission(actor: ActorContext | None, action: str) -> None:

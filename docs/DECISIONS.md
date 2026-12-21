@@ -81,5 +81,69 @@ and any new dependency.
   `.qtlibs/...` and `QT_QPA_PLATFORM=offscreen` for headless tests. `.qtlibs/`
   is gitignored and is not part of the project.
 
+## Phase 1 — Intake
+
+### D-012 Intake pipeline: copy, verify, hash, probe, record
+- `IngestService.import_file` runs the stages `copy`, `hash`, `probe`, `record`
+  for one job and records a `job_events` row for each finished stage.
+- The copy goes to a temporary `.part` file in `originals/`. Its SHA-256 is
+  checked against the source before anything else happens. The verified file
+  is moved to `originals/<sha256><ext>` and made read-only (mode 0o444) only
+  after the page probe succeeds and inside the record step.
+- Duplicate detection uses `source_files.sha256` after the copy is verified.
+  A duplicate stops before the copy is moved into place. No new source file
+  or original is stored.
+- The provisional document (status RECEIVED), its source range, its page rows,
+  the `job_documents` link, the `source_files` row and the `provenance_log`
+  row are written in one transaction. The page rows use page numbers starting
+  at 1 with the same source page number.
+- `verify_source_file` re-checks a stored original against its recorded hash
+  and updates `last_verified_at`. Phases 3 (review) and 4 (export) call it
+  again before acting.
+
+### D-013 File type and page count probing
+- PDF files are opened with PyMuPDF; a password-protected or damaged PDF
+  gives the plain message from specification 16.9. A PDF with no pages is
+  treated as unreadable.
+- JPG, PNG, single-page TIFF and multi-page TIFF are opened with Pillow and
+  checked frame by frame; the frame count is the page count.
+- Both libraries are already in section 16.3. No new dependency was added.
+
+### D-014 Scan folder watcher
+- `app/workers/watcher.py` uses the watchdog `Observer`. Each supported file
+  is polled until its size and modified time stay unchanged for the settle
+  time (default 1.0 s, poll 0.2 s). Then it calls
+  `IngestService.import_file` as the system actor with `source="folder"`.
+- Supported files already in the scan folder when watching starts are also
+  imported. Hidden files, Office temp files (`~$`) and unsupported suffixes
+  are ignored.
+- Stopping the watcher joins the observer and watcher threads; files still
+  settling are not imported.
+
+### D-015 Scan or Add Papers screen wiring
+- `app/ui/screens/scan.py` replaces the scan placeholder. It has drag and
+  drop, Add Files, Import Scan Folder, Cancel Job, Back to Home, the scan
+  folder path, the watching state, a live job list and a message line.
+- The screen calls services only. Background runs use a `tasks` callable
+  injected by `app/main.py` from `app/workers/tasks.py`. A 500 ms timer
+  refreshes the job list from `IngestService.list_jobs`.
+- `MainWindow` receives `ingest`, `tasks`, `actor`, `scan_folder` and
+  `watching` from the composition root. With no services (for example in the
+  plain home-screen test) the screen renders but leaves its buttons disabled.
+- `app/main.py` starts the watcher on the chosen scan folder, resumes
+  unfinished jobs as the system actor, and stops the watcher on exit.
+
+### D-016 Local session actor until a sign-in screen exists
+- There is still no sign-in screen. `app/main.py` opens the main window with
+  `UserService.start_local_session()`, which returns the first supervisor as
+  the `ActorContext`.
+- `start_local_session` is allowed only without a signed-in actor (an
+  anonymous action). Any signed-in actor is refused. The choice is recorded
+  in `ASSUMPTIONS.md` as A-015 and in `SECURITY.md`.
+
+### D-017 No new tables or migration in Phase 1
+- Intake uses only the foundational tables from `0001_initial`; no new
+  migration is added. `requirements.lock` is unchanged.
+
 ## Later phases
 (none yet)

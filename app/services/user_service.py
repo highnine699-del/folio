@@ -96,6 +96,24 @@ class UserService:
         self._audit.record(SYSTEM_ACTOR, "admin", "create_user", clean_name)
         return info
 
+    @authorize("start_local_session")
+    def start_local_session(self, actor: ActorContext | None = None) -> ActorContext:
+        """Return the first supervisor as the local session actor.
+
+        There is no sign-in screen yet (docs/ASSUMPTIONS.md, A-015). This
+        method is allowed only without a signed-in actor.
+        """
+        with self._session_factory() as session:
+            user = (
+                session.query(User)
+                .filter(User.role == "supervisor")
+                .order_by(User.id)
+                .first()
+            )
+            if user is None:
+                raise ValidationError(strings.t("error_setup_not_done"))
+            return ActorContext(user_id=user.id, name=user.name, role=user.role)
+
     # -- sign-in ---------------------------------------------------------
     @authorize("sign_in")
     def sign_in(

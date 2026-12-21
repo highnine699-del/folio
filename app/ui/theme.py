@@ -86,6 +86,7 @@ class ThemeManager:
         QLabel#subheading {{ font-size: {font_pt + 2}pt; font-weight: 600; }}
         QLabel#mutedText {{ color: {muted}; font-size: {font_pt}pt; }}
         QLabel#errorText {{ color: {error_fg}; font-size: {font_pt}pt; font-weight: 600; }}
+        QLabel#messageText {{ font-size: {font_pt}pt; font-weight: 600; }}
         QPushButton#homeButton {{
             font-size: {font_pt + 2}pt; font-weight: 600;
             padding: 22px 24px; min-height: 88px; text-align: left;
