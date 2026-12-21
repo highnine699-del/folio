@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[2] / "app"
 
-NON_UI_DIRS = ("services", "pipeline", "db", "security", "workers")
+NON_UI_DIRS = ("services", "pipeline", "ai", "db", "security", "workers")
 UI_FORBIDDEN = ("PySide6", "app.ui")
 
 
@@ -53,7 +53,15 @@ def test_ui_never_imports_the_database_or_sqlalchemy():
     for path in _python_files(APP_ROOT / "ui"):
         for module in _imported_modules(path):
             if _matches(
-                module, ("sqlalchemy", "app.db", "app.workers", "app.main", "app.pipeline")
+                module,
+                (
+                    "sqlalchemy",
+                    "app.db",
+                    "app.workers",
+                    "app.main",
+                    "app.pipeline",
+                    "app.ai",
+                ),
             ):
                 violations.append(f"{path.relative_to(APP_ROOT)} imports {module}")
     assert not violations, "UI must call services only: " + "; ".join(violations)

@@ -33,6 +33,7 @@ logger = logging.getLogger("folio.ui")
 class ScanScreen(QWidget):
     back_requested = Signal()
     open_reading = Signal(int)
+    open_review = Signal(int)
 
     def __init__(
         self,
@@ -95,6 +96,10 @@ class ScanScreen(QWidget):
         self.see_pages_button.setObjectName("seePagesButton")
         self.see_pages_button.setEnabled(False)
         self.see_pages_button.clicked.connect(self.open_selected_pages)
+        self.review_button = QPushButton(t("scan_review_document"))
+        self.review_button.setObjectName("reviewButton")
+        self.review_button.setEnabled(False)
+        self.review_button.clicked.connect(self.review_selected)
         self.back_button = QPushButton(t("scan_back"))
         self.back_button.setObjectName("backButton")
         self.back_button.clicked.connect(self.back_requested.emit)
@@ -103,6 +108,7 @@ class ScanScreen(QWidget):
             self.folder_button,
             self.cancel_button,
             self.see_pages_button,
+            self.review_button,
         ):
             buttons.addWidget(button)
         buttons.addStretch(1)
@@ -273,6 +279,7 @@ class ScanScreen(QWidget):
         self.empty_label.setVisible(not jobs)
         self.cancel_button.setEnabled(False)
         self.see_pages_button.setEnabled(False)
+        self.review_button.setEnabled(False)
         if jobs and jobs[0].id != self._last_message_job_id:
             self._last_message_job_id = jobs[0].id
             self.message_label.setText(jobs[0].message or "")
@@ -288,22 +295,31 @@ class ScanScreen(QWidget):
                 return job
         return None
 
-    def open_selected_pages(self) -> None:
+    def _can_open_document(self) -> bool:
         job = self._selected_job()
-        if job is None or job.document_id is None:
-            return
-        if job.duplicate_of_document_id is not None:
-            return
-        self.open_reading.emit(int(job.document_id))
-
-    def _selection_changed(self) -> None:
-        selected = self.jobs_list.currentItem() is not None
-        self.cancel_button.setEnabled(self.ready and selected)
-        job = self._selected_job()
-        self.see_pages_button.setEnabled(
+        return bool(
             self.ready
             and job is not None
             and job.document_id is not None
             and job.duplicate_of_document_id is None
             and job.status == "done"
         )
+
+    def open_selected_pages(self) -> None:
+        job = self._selected_job()
+        if job is None or not self._can_open_document():
+            return
+        self.open_reading.emit(int(job.document_id))
+
+    def review_selected(self) -> None:
+        job = self._selected_job()
+        if job is None or not self._can_open_document():
+            return
+        self.open_review.emit(int(job.document_id))
+
+    def _selection_changed(self) -> None:
+        selected = self.jobs_list.currentItem() is not None
+        self.cancel_button.setEnabled(self.ready and selected)
+        can_open = self._can_open_document()
+        self.see_pages_button.setEnabled(can_open)
+        self.review_button.setEnabled(can_open)

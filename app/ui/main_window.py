@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 from app.ui.screens.home import HomeScreen
 from app.ui.screens.placeholders import PlaceholderScreen
 from app.ui.screens.reading import ReadingScreen
+from app.ui.screens.review import ReviewScreen
 from app.ui.screens.scan import ScanScreen
 from app.ui.strings import t
 
@@ -31,13 +32,16 @@ class MainWindow(QMainWindow):
         scan_folder: str | None = None,
         watching: bool = False,
         reading: Any = None,
+        review: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
         self.resize(1024, 720)
         self._reading_service = reading
+        self._review_service = review
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
+        self._review_screen: ReviewScreen | None = None
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
@@ -55,6 +59,7 @@ class MainWindow(QMainWindow):
         )
         self.scan.back_requested.connect(self.go_home)
         self.scan.open_reading.connect(self.open_reading)
+        self.scan.open_review.connect(self.open_review)
         self.stack.addWidget(self.scan)
 
         self.placeholders: dict[str, PlaceholderScreen] = {}
@@ -85,6 +90,19 @@ class MainWindow(QMainWindow):
         screen = ReadingScreen(self._reading_service, self._actor, document_id)
         screen.back_requested.connect(lambda: self.open_section("scan"))
         self._reading_screen = screen
+        self.stack.addWidget(screen)
+        self.stack.setCurrentWidget(screen)
+        screen.back_button.setFocus()
+
+    def open_review(self, document_id: int) -> None:
+        if self._review_service is None or self._actor is None:
+            return
+        if self._review_screen is not None:
+            self.stack.removeWidget(self._review_screen)
+            self._review_screen.deleteLater()
+        screen = ReviewScreen(self._review_service, self._actor, document_id)
+        screen.back_requested.connect(lambda: self.open_section("scan"))
+        self._review_screen = screen
         self.stack.addWidget(screen)
         self.stack.setCurrentWidget(screen)
         screen.back_button.setFocus()

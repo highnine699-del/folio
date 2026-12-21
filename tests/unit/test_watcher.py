@@ -70,7 +70,7 @@ def test_watcher_imports_dropped_file_and_reports_duplicate(context, actor, watc
     jobs = _wait_for(lambda: [j for j in context.ingest.list_jobs(actor) if j.status == "done"])
     first = jobs[0]
     assert first.status == "done"
-    assert first.message == strings.t("read_done_message")
+    assert first.message == strings.t("suggest_done_message")
 
     second_path = watcher.incoming_dir / "second.pdf"
     shutil.copyfile(source, second_path)

@@ -94,6 +94,26 @@ Security as built through Phase 2. Later phases add connectors, encryption and b
 - Unexpected worker exceptions are logged with a traceback in the log file,
   while the user sees only a plain message.
 
+## Review and archive (Phase 3)
+
+- Only a supervisor can approve and archive a document (`approve_document`
+  is supervisor-only in the permission matrix). Operators can review, edit
+  suggestions, choose OCR text and reject with a reason; the system actor
+  cannot use the review actions at all.
+- Before archiving, the stored original file is verified again against its
+  recorded SHA-256. A changed or missing original stops the approval with a
+  plain message and nothing is copied.
+- Archived files are created exclusively (`open(..., "xb")`): an existing
+  file is never overwritten; a clash takes `_2`, `_3`, ... .
+- The archive record and its audit row are committed in one transaction. A
+  failure removes the copied file, so no archive row and no stray file remain.
+- AI providers are optional (`ai_provider = none` by default). AI replies are
+  strictly validated JSON and are only suggestions; every AI reply can be
+  corrected by a human before approval. Document text is not sent anywhere
+  while the provider is `none`.
+- No document text, PIN or token is written to the log by the suggestion or
+  archive code.
+
 ## Known limits (important)
 
 - **A local PIN does not protect against someone with administrator access to

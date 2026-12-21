@@ -29,7 +29,16 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "incoming_folder": "",
 }
 
-SUBFOLDERS = ("originals", "derivatives", "archive", "incoming", "templates", "logs", "db")
+SUBFOLDERS = (
+    "originals",
+    "derivatives",
+    "archive",
+    "incoming",
+    "templates",
+    "logs",
+    "db",
+    "settings",
+)
 
 
 def default_data_root() -> Path:
@@ -73,6 +82,10 @@ class AppConfig:
     @property
     def logs_dir(self) -> Path:
         return self.data_root / "logs"
+
+    @property
+    def settings_dir(self) -> Path:
+        return self.data_root / "settings"
 
     @property
     def db_dir(self) -> Path:

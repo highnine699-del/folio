@@ -69,7 +69,7 @@ def test_import_renders_cleans_reads_and_builds_searchable_pdf(context, actor, t
     job = context.ingest.import_file(actor, str(pdf))
 
     assert job.status == "done"
-    assert job.message == strings.t("read_done_message")
+    assert job.message == strings.t("suggest_done_message")
     stages = [(e.stage, e.outcome) for e in context.jobs.list_events(actor, job.id)]
     assert stages == [
         ("copy", "done"),
@@ -78,11 +78,12 @@ def test_import_renders_cleans_reads_and_builds_searchable_pdf(context, actor, t
         ("record", "done"),
         ("enhance", "done"),
         ("read", "done"),
+        ("suggest", "done"),
     ]
 
     with context.db.session() as session:
         document = session.get(Document, job.document_id)
-        assert document.status == "READ"
+        assert document.status == "SUGGESTED"
         source = session.query(SourceFile).one()
         pages = session.query(Page).order_by(Page.page_no).all()
         assert len(pages) == 2
@@ -138,7 +139,7 @@ def test_import_renders_cleans_reads_and_builds_searchable_pdf(context, actor, t
             .all()
         )
         by_stage = {row.stage: row for row in provenance}
-        assert set(by_stage) == {"received", "enhanced", "read"}
+        assert set(by_stage) == {"received", "enhanced", "read", "suggested"}
         enhanced_detail = json.loads(by_stage["enhanced"].detail_json)
         assert enhanced_detail["page_count"] == 2
         assert len(enhanced_detail["derivatives"]) == 2
@@ -167,7 +168,7 @@ def test_image_source_is_cleaned_and_read(context, actor, tmp_path):
     assert job.status == "done"
     with context.db.session() as session:
         document = session.get(Document, job.document_id)
-        assert document.status == "READ"
+        assert document.status == "SUGGESTED"
         roles = sorted(
             row.file_role
             for row in session.query(DocumentFile)
@@ -279,7 +280,7 @@ def test_running_the_stage_twice_gives_the_same_result_and_no_duplicate_files(
     assert _counts(context) == counts_before
     with context.db.session() as session:
         document = session.get(Document, first.document_id)
-        assert document.status == "READ"
+        assert document.status == "SUGGESTED"
         searchable = (
             session.query(DocumentFile)
             .filter(DocumentFile.file_role == "searchable_pdf")
@@ -303,7 +304,7 @@ def test_blank_page_returns_empty_text_without_crashing(context, actor, tmp_path
     job = context.ingest.import_file(actor, str(pdf))
     assert job.status == "done"
     reading = context.reading.open_document(actor, job.document_id)
-    assert reading.status == "READ"
+    assert reading.status == "SUGGESTED"
     page = reading.pages[0]
     assert page.original_text == ""
     assert page.enhanced_text == ""
@@ -369,7 +370,7 @@ def test_job_killed_mid_enhance_resumes_from_last_verified_stage(
     assert calls["n"] == 1
     with context.db.session() as session:
         document = session.get(Document, job.document_id)
-        assert document.status == "READ"
+        assert document.status == "SUGGESTED"
         rows = session.query(DocumentFile).all()
         assert len(rows) == 5  # 2 renders + 2 enhanced + 1 searchable PDF
         for row in rows:
@@ -418,7 +419,7 @@ def test_job_killed_mid_read_resumes_without_duplicate_ocr(
     assert calls["n"] == 4  # only the two missing page results were read
     with context.db.session() as session:
         document = session.get(Document, job.document_id)
-        assert document.status == "READ"
+        assert document.status == "SUGGESTED"
         assert session.query(PageOcrResult).count() == 4
         pages = session.query(Page).order_by(Page.page_no).all()
         assert all(page.selected_ocr in ("original", "enhanced") for page in pages)
@@ -464,7 +465,7 @@ def test_reading_service_returns_pages_and_writes_read_audit(
 
     reading = context.reading.open_document(operator, job.document_id)
     assert reading.document_id == job.document_id
-    assert reading.status == "READ"
+    assert reading.status == "SUGGESTED"
     assert len(reading.pages) == 1
     page = reading.pages[0]
     assert page.page_no == 1

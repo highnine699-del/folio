@@ -265,5 +265,111 @@ and any new dependency.
   LD_LIBRARY_PATH and TESSDATA_PREFIX for tests when they exist. Windows uses
   Tesseract from PATH as in 16.2. No project dependency was added.
 
+## Phase 3 — Suggest, review, archive
+
+### D-028 The suggest stage follows read in the same import job
+- After `read`, the import job runs `suggest`: it joins the chosen OCR text
+  of all pages and asks `app/pipeline/suggest.py` for rule suggestions, then
+  the AI provider when one is set. The document fields `title`, `doc_type`,
+  `department`, `doc_date`, `folder_path` are saved, the status becomes
+  `SUGGESTED`, and a `suggested` provenance row records the fields,
+  confidence and source (`rules` or `ai`). The job is then done with the
+  message "Suggested name and folder. Choose Review Document to check and
+  approve."
+- No new tables and no new migration; `documents` already has all the fields.
+  `requirements.lock` is unchanged (pydantic was already pinned).
+
+### D-029 Rule suggestions and the editable keyword map
+- Dates: day-month-year is the office convention in Nigeria, so `12/03/2026`,
+  `12-03-2026` and `12.03.2026` mean 12 March 2026; a numeric date that only
+  works month-first is accepted too. Written dates such as `12th March 2026`,
+  `12 March 2026` and `March 12, 2026` and ISO `2026-03-12` are read. The
+  first valid date in the text wins. When no date is found, today's date is
+  suggested.
+- Keywords: the document-type and department maps live in
+  `<data root>/settings/doc_types.json`, created with defaults on first use
+  and re-read on every run. A bad or missing file falls back to the built-in
+  defaults. The repository ships the defaults in `app/pipeline/suggest.py`.
+- Defaults when nothing matches: title from the first text line, document
+  type `Other`, department `General`, title `Other` when there is no text.
+- Naming (`app/pipeline/naming.py`): folder `Department/Year/Document Type`,
+  file `Department_DocType_YYYYMMDD_ShortDescription.pdf`. Forbidden Windows
+  characters are removed; spaces inside name parts become `_`; the short
+  description is the first six words of the title.
+
+### D-030 AI provider interface and strict JSON
+- `app/ai/providers.py` defines the provider interface, `NoneProvider` (the
+  default `ai_provider = none`: rules only) and `UnavailableProvider` for
+  `gemini`/`ollama` until those providers are built (plain not-ready message;
+  rules are used).
+- `app/ai/validation.py` uses a strict pydantic model: only `title`,
+  `doc_type`, `department`, `doc_date` (YYYY-MM-DD, real date) and
+  `confidence` (number from 0 to 1, not text or bool); extra fields, markdown
+  fences, wrong types and bad dates are refused with the plain
+  `error_ai_bad_reply` message. Any AI reply is only a suggestion: an invalid
+  reply falls back to the rule suggestions, and folder and file name always
+  follow the section 7 rules.
+
+### D-031 ReviewService
+- `get_review_item` (action `review_suggestions`) returns the document,
+  pages with both OCR texts and confidences, and the suggested folder and
+  file name. It moves `SUGGESTED` to `AWAITING_REVIEW` (one
+  `awaiting_review` provenance row) and writes a `read` audit row
+  `open_review`.
+- `update_suggestions` (action `review_suggestions`) saves corrections to
+  `title`, `doc_type`, `department` and `doc_date`, recomputes the folder
+  and file name, records `review_edited` provenance and a `change` audit row.
+  Dates must be YYYY-MM-DD.
+- `select_ocr_variant` (action `review_suggestions`) sets
+  `pages.selected_ocr`, records `ocr_selected` provenance and a `change`
+  audit row.
+- `reject` (action `reject_documents`) needs a reason, sets status
+  `REJECTED`, records `rejected` provenance and a `change` audit row. Nothing
+  is deleted.
+- `approve` (action `approve_document`, supervisor only) delegates to
+  `ArchiveService.archive`.
+- Documents already approved, archived or rejected refuse further changes
+  with the plain `error_review_finished` message. No new permission rows were
+  needed: the 16.6 matrix rows already list these actions.
+
+### D-032 ArchiveService: folder tree, no overwrite, one transaction
+- Order: check the review status; re-verify the stored original against
+  `source_files.sha256`; rebuild the searchable PDF from the currently chosen
+  OCR variant of each page; copy it into the archive root under
+  `Department/Year/Document Type/Department_DocType_YYYYMMDD_ShortDescription.pdf`.
+  The archive root is the `archive_root` setting, or `<data root>/archive`
+  when it is empty.
+- Name clashes add `_2`, `_3`, ... to the name and files are created with
+  exclusive create (`open(..., "xb")`), so an existing file is never
+  overwritten and no stray file stays behind on a write error.
+- One database transaction writes the `ARCHIVED` status, the confirmed-by
+  and confirmed-at values, the folder path, the searchable PDF row hash, the
+  `archived` provenance row (archive path, hash, page inputs, approver) and
+  the `change` audit row `approve_document` with the archive path as target.
+  `audit_log`, `document_files`, `provenance_log`, and the document update
+  are committed together. If the transaction fails, the copied archive file
+  is removed: no archive row, no stray file.
+- `documents.folder_path` stores the folder relative to the archive root; the
+  full archive path is on the result, the audit row and the provenance row.
+
+### D-033 Review Studio screen and entry
+- The Scan or Add Papers screen gets a Review Document button next to See
+  Pages for a finished job that is not a duplicate. It opens the Review
+  Studio (`app/ui/screens/review.py`) for that document.
+- The screen shows original and cleaned pages side by side, both OCR texts
+  with confidences, buttons to choose the original or cleaned text for the
+  page, the editable name and folder fields, and the computed folder and
+  file name. Approve is enabled only for a supervisor; an operator sees the
+  plain line "You need a supervisor to approve this document." Reject takes a
+  reason. The screen sits in a scroll area so it fits small windows and large
+  text.
+
+### D-034 Test updates for the suggest stage
+- Phase 1 and Phase 2 tests were updated for the new pipeline result:
+  documents end `SUGGESTED`, the done job message is `suggest_done_message`,
+  the job events include `suggest done`, provenance includes `suggested`, and
+  the imported document has a suggested title. The new tests are in
+  `tests/unit/test_suggest.py`, `test_review.py` and `test_review_ui.py`.
+
 ## Later phases
 (none yet)

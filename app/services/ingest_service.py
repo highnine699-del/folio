@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
+from app.ai.providers import create_provider
 from app.config import AppConfig
 from app.db.models import (
     Document,
@@ -39,7 +40,7 @@ from app.db.models import (
     utcnow,
 )
 from app.errors import FolioError, NotFoundError, ValidationError
-from app.pipeline import enhance, ocr, probe, receive, render
+from app.pipeline import enhance, ocr, probe, receive, render, suggest
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 from app.services.job_service import JobInfo, JobService
@@ -427,7 +428,10 @@ class IngestService:
                     db_job.source_file_id = source_id
             if doc_status in ("RECEIVED", "HASHED", "ENHANCED"):
                 return self._run_clean_and_read(job.id, document_id, actor)
-            if doc_status == "READ" and not self._reading_complete(document_id):
+            if doc_status == "READ" and (
+                not self._reading_complete(document_id)
+                or not self._suggestions_complete(document_id)
+            ):
                 return self._run_clean_and_read(job.id, document_id, actor)
             self._jobs.record_event(SYSTEM_ACTOR, job.id, "resume", "done", job_status="done")
             return self._job_info(job.id)
@@ -441,6 +445,9 @@ class IngestService:
         if result is not None:
             return result
         result = self._run_read(job_id, document_id)
+        if result is not None:
+            return result
+        result = self._run_suggest(job_id, document_id)
         if result is not None:
             return result
         return self._job_info(job_id)
@@ -713,15 +720,140 @@ class IngestService:
                 now,
             )
         if not self._stage_done(job_id, "read"):
-            self._jobs.record_event(
-                SYSTEM_ACTOR, job_id, "read", "done", job_status="done"
-            )
-        else:
-            with self._session_factory.begin() as session:
-                job = session.get(IngestJob, job_id)
-                if job is not None and job.status not in ("cancelled", "done"):
-                    job.status = "done"
+            self._jobs.record_event(SYSTEM_ACTOR, job_id, "read", "done")
         return None
+
+    # -- suggest stage (Phase 3) ------------------------------------------
+    def _run_suggest(self, job_id: int, document_id: int) -> JobInfo | None:
+        self._jobs.set_stage(SYSTEM_ACTOR, job_id, "suggest")
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        try:
+            return self._suggest_work(job_id, document_id)
+        except FolioError as exc:
+            return self._fail(job_id, "suggest", exc.message, retryable=exc.retryable)
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Suggest failed for job %s: %s", job_id, exc)
+            return self._fail(
+                job_id, "suggest", strings.t("error_job_failed"), retryable=True
+            )
+
+    def _suggest_work(self, job_id: int, document_id: int) -> JobInfo | None:
+        with self._session_factory() as session:
+            document = session.get(Document, document_id)
+            if document is None:
+                raise FolioError(strings.t("error_job_failed"), retryable=True)
+            status = document.status
+            has_suggestion = (
+                session.query(ProvenanceLog.id)
+                .filter(ProvenanceLog.document_id == document_id)
+                .filter(ProvenanceLog.stage == "suggested")
+                .first()
+                is not None
+            )
+        if status == "READ" and has_suggestion:
+            # Restore the status and fields saved with the earlier suggestion.
+            with self._session_factory.begin() as session:
+                document = session.get(Document, document_id)
+                if document is not None and document.status == "READ":
+                    document.status = "SUGGESTED"
+                    prov = (
+                        session.query(ProvenanceLog)
+                        .filter(ProvenanceLog.document_id == document_id)
+                        .filter(ProvenanceLog.stage == "suggested")
+                        .order_by(ProvenanceLog.id)
+                        .first()
+                    )
+                    if prov is not None and prov.detail_json:
+                        try:
+                            detail = json.loads(prov.detail_json)
+                        except (ValueError, TypeError):
+                            detail = {}
+                        document.title = detail.get("title") or document.title
+                        document.doc_type = detail.get("doc_type") or document.doc_type
+                        document.department = detail.get("department") or document.department
+                        document.doc_date = detail.get("doc_date") or document.doc_date
+                        document.folder_path = detail.get("folder_path") or document.folder_path
+            self._finish_stage(job_id, "suggest")
+            return None
+        if status != "READ":
+            # The document already moved past suggestion (for example into review).
+            self._finish_stage(job_id, "suggest")
+            return None
+
+        with self._session_factory() as session:
+            pages = [
+                (page.id, page.selected_ocr)
+                for page in session.query(Page)
+                .filter(Page.document_id == document_id)
+                .order_by(Page.page_no)
+                .all()
+            ]
+            parts: list[str] = []
+            for page_id, selected in pages:
+                variant = selected if selected in ("original", "enhanced") else "original"
+                row = (
+                    session.query(PageOcrResult)
+                    .filter(PageOcrResult.page_id == page_id)
+                    .filter(PageOcrResult.variant == variant)
+                    .first()
+                )
+                if row is not None and row.text:
+                    parts.append(row.text)
+        text = "\n".join(parts)
+
+        provider_name = "none"
+        if self._settings is not None:
+            try:
+                provider_name = self._settings.get(SYSTEM_ACTOR, "ai_provider")
+            except FolioError:
+                provider_name = "none"
+        provider = create_provider(provider_name)
+        suggestion = suggest.suggest_document(text, self._config, provider=provider)
+
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        now = utcnow()
+        with self._session_factory.begin() as session:
+            document = session.get(Document, document_id)
+            if document is not None and document.status == "READ":
+                document.title = suggestion.title
+                document.doc_type = suggestion.doc_type
+                document.department = suggestion.department
+                document.doc_date = suggestion.doc_date
+                document.folder_path = suggestion.folder_path
+                document.status = "SUGGESTED"
+            self._add_provenance(
+                session,
+                document_id,
+                "suggested",
+                {
+                    "title": suggestion.title,
+                    "doc_type": suggestion.doc_type,
+                    "department": suggestion.department,
+                    "doc_date": suggestion.doc_date,
+                    "folder_path": suggestion.folder_path,
+                    "file_name": suggestion.file_name,
+                    "confidence": suggestion.confidence,
+                    "source": suggestion.source,
+                },
+                now,
+            )
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        self._finish_stage(job_id, "suggest")
+        return None
+
+    def _finish_stage(self, job_id: int, stage: str) -> None:
+        if not self._stage_done(job_id, stage):
+            self._jobs.record_event(
+                SYSTEM_ACTOR, job_id, stage, "done", job_status="done"
+            )
+            return
+        with self._session_factory.begin() as session:
+            job = session.get(IngestJob, job_id)
+            if job is not None and job.status not in ("cancelled", "done"):
+                job.status = "done"
 
     def _stage_done(self, job_id: int, stage: str) -> bool:
         with self._session_factory() as session:
@@ -886,6 +1018,27 @@ class IngestService:
                 return False
         return self._verified_document_file(document_id, None, "searchable_pdf") is not None
 
+    def _suggestions_complete(self, document_id: int) -> bool:
+        with self._session_factory() as session:
+            document = session.get(Document, document_id)
+            if document is None:
+                return False
+            if document.status not in (
+                "SUGGESTED",
+                "AWAITING_REVIEW",
+                "APPROVED",
+                "ARCHIVED",
+                "REJECTED",
+            ):
+                return False
+            return (
+                session.query(ProvenanceLog.id)
+                .filter(ProvenanceLog.document_id == document_id)
+                .filter(ProvenanceLog.stage == "suggested")
+                .first()
+                is not None
+            )
+
     # -- read helpers -----------------------------------------------------
     def _job_has_document(self, job_id: int) -> bool:
         with self._session_factory() as session:
@@ -943,8 +1096,11 @@ class IngestService:
                         message = strings.t("duplicate_message", document_id=duplicate_of)
             if message is None and job.status == "done" and document_id is not None:
                 document = session.get(Document, document_id)
-                if document is not None and document.status == "READ":
-                    message = strings.t("read_done_message")
+                if document is not None:
+                    if document.status in ("SUGGESTED", "AWAITING_REVIEW"):
+                        message = strings.t("suggest_done_message")
+                    elif document.status == "READ":
+                        message = strings.t("read_done_message")
             if message is None and job.status == "failed":
                 failed = (
                     session.query(JobEvent)

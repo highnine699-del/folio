@@ -11,10 +11,12 @@ from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
 from app.logging_setup import setup_logging
 from app.security.permissions import SYSTEM_ACTOR
+from app.services.archive_service import ArchiveService
 from app.services.audit_service import AuditService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
 from app.services.reading_service import ReadingService
+from app.services.review_service import ReviewService
 from app.services.settings_service import SettingsService
 from app.services.user_service import UserService
 from app.ui.main_window import MainWindow
@@ -36,6 +38,8 @@ class AppContext:
     audit: AuditService
     ingest: IngestService
     reading: ReadingService
+    archive: ArchiveService
+    review: ReviewService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -62,6 +66,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     jobs = JobService(factory, audit)
     ingest = IngestService(factory, audit, jobs, config, settings=settings)
     reading = ReadingService(factory, config, settings, audit)
+    archive = ArchiveService(factory, config, settings)
+    review = ReviewService(factory, config, settings, audit, archive)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -74,6 +80,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         audit=audit,
         ingest=ingest,
         reading=reading,
+        archive=archive,
+        review=review,
         runner=runner,
         tasks=tasks,
         theme=theme,
@@ -96,6 +104,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         scan_folder=str(incoming),
         watching=watcher.running,
         reading=context.reading,
+        review=context.review,
     )
     windows.append(main_window)
     main_window.show()

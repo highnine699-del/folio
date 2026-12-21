@@ -163,7 +163,7 @@ After the `record` stage, the same job runs two more stages:
    rows in `page_ocr_results`, choose the higher mean word confidence and
    write it to `pages.selected_ocr`. Build `searchable.pdf` from the chosen
    page images with Tesseract PDF output overlaid in PyMuPDF. Status becomes
-   `READ` and the job is done.
+   `READ`.
 3. On a crash, `resume_unfinished_jobs` checks the verified files and hashes
    and continues from the last verified stage; fixed derivative names mean a
    second run makes no duplicate files.
@@ -175,6 +175,33 @@ After the `record` stage, the same job runs two more stages:
    `tests/unit/test_ocr_quality.py`: generated degraded scans, CER with
    rapidfuzz, and a baseline that may not worsen by more than 2 percentage
    points.
+
+## Suggest, review and archive flow (Phase 3)
+
+1. `suggest` (in `app/pipeline/suggest.py`): joins the chosen OCR text,
+   finds a date and looks up document-type and department keywords from
+   `<data root>/settings/doc_types.json` (created with defaults when
+   missing). If an AI provider is configured (`app/ai/providers.py`), its
+   reply is checked strictly with pydantic (`app/ai/validation.py`) and used
+   when valid; otherwise rule suggestions are used. `app/pipeline/naming.py`
+   computes the folder `Department/Year/Document Type` and the file name
+   `Department_DocType_YYYYMMDD_ShortDescription.pdf`. Fields are saved,
+   status becomes `SUGGESTED`, a `suggested` provenance row is written and
+   the job is done.
+2. Review Studio (`app/ui/screens/review.py`, opened from the Review
+   Document button on Scan): `ReviewService` (`app/services/review_service.py`)
+   reads the item (status `AWAITING_REVIEW`, `open_review` audit row), saves
+   corrected fields, switches the chosen OCR text per page, and rejects with
+   a reason (`REJECTED`).
+3. Approve (supervisor only): `ArchiveService`
+   (`app/services/archive_service.py`) re-verifies the stored original, rebuilds
+   the searchable PDF from the chosen OCR text, copies it into the archive
+   root under the folder tree (adding `_2`, `_3`, ... on a name clash, never
+   overwriting), then in one transaction writes the `ARCHIVED` status, the
+   searchable PDF hash, the `archived` provenance row and the
+   `approve_document` audit row. If the transaction fails the copied file is
+   removed.
+4. `archive_root` is a setting; when empty, `<data root>/archive` is used.
 
 ## Error handling
 

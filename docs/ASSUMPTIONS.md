@@ -217,5 +217,54 @@ option that fits the specification.
   `error_ocr_unavailable` and a failed job; clean work already done is kept.
 
 ### A-028 Done message after reading
-- A finished normal import shows: "Cleaned and read. Choose See Pages to
-  check the text." Duplicate jobs keep the duplicate message.
+- A finished normal import shows the plain message for the last stage. From
+  Phase 3 it is "Suggested name and folder. Choose Review Document to check
+  and approve." Duplicate jobs keep the duplicate message.
+
+## Phase 3 — Suggest, review, archive
+
+### A-029 Keyword map file location
+- Section 16.4 does not name a folder for the editable keyword map.
+  `settings/` was added under the data root and stores `doc_types.json`.
+  The built-in defaults are used if the file is missing or cannot be read.
+
+### A-030 Missing suggestion values
+- When no keyword matches, the document type is `Other` and the department
+  is `General`; when no date is found, today's date is used. The title is the
+  first line of the read text, or the document type for a blank page. This
+  means every document can still be named, reviewed and archived by hand.
+- A reviewer can correct every field on the Review Studio before approval.
+
+### A-031 AI provider scope in Phase 3
+- Only the provider interface, the strict JSON check and the `none` provider
+  are built. Setting `ai_provider` to `gemini` or `ollama` shows the plain
+  not-ready message in the log and the rule suggestions are used. The real
+  providers arrive with the assistant work in a later phase.
+- An AI reply may suggest title, document type, department, date and a
+  confidence value. Folder and file name are always computed from those
+  fields by the section 7 rules, never taken from the AI.
+
+### A-032 Archive folder and name details
+- The archive root is the `archive_root` setting. If it is empty (for
+  example before first-run setup is changed), `<data root>/archive` is used.
+- A name clash appends `_2`, `_3`, ... to the end of the file name before
+  `.pdf`. Existing files are never overwritten.
+- The archived document stores the folder relative to the archive root in
+  `documents.folder_path`. The file name and full relative path are in the
+  `archived` provenance row, the audit row target and the `ArchiveResult`.
+- Re-approving, editing, choosing OCR text or rejecting after approval or
+  rejection is refused with the plain `error_review_finished` message.
+
+### A-033 Review Studio entry point
+- The home screen keeps its four big buttons. Review Studio opens from the
+  Review Document button on the Scan or Add Papers screen for a finished,
+  non-duplicate job. Operators and supervisors can review; only supervisors
+  see Approve enabled.
+
+### A-034 Audit rows in Phase 3
+- Opening the Review Studio writes a `read` row `open_review` with target
+  `document:<id>`. Editing suggestions and choosing OCR text write `change`
+  rows. Reject writes a `change` row `reject_document` (the reason is in
+  provenance, not the audit target). Approval writes the `change` row
+  `approve_document` with the archive path as target in the same transaction
+  as the archive record.

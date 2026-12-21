@@ -74,7 +74,7 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
 
     assert job.status == "done"
     assert job.document_id is not None
-    assert job.message == strings.t("read_done_message")
+    assert job.message == strings.t("suggest_done_message")
     assert job.source == "import"
 
     with context.db.session() as session:
@@ -90,8 +90,8 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
         assert stat.S_IMODE(stored.stat().st_mode) & 0o222 == 0
 
         document = session.get(Document, job.document_id)
-        assert document.status == "READ"
-        assert document.title is None
+        assert document.status == "SUGGESTED"
+        assert document.title is not None and document.title != ""
 
         ranges = session.query(DocumentSourceRange).all()
         assert len(ranges) == 1
@@ -111,7 +111,12 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
             .filter(ProvenanceLog.document_id == document.id)
             .all()
         )
-        assert {row.stage for row in provenance} == {"received", "enhanced", "read"}
+        assert {row.stage for row in provenance} == {
+            "received",
+            "enhanced",
+            "read",
+            "suggested",
+        }
         received = next(row for row in provenance if row.stage == "received")
         detail = json.loads(received.detail_json)
         assert detail["sha256"] == expected_sha
@@ -129,6 +134,7 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
         ("record", "done"),
         ("enhance", "done"),
         ("read", "done"),
+        ("suggest", "done"),
     ]
     audit_actions = [e.action for e in context.audit.list_events(actor)]
     assert "import_document" in audit_actions
@@ -158,7 +164,7 @@ def test_same_file_twice_gives_duplicate_pointing_to_first(context, actor, tmp_p
     with context.db.session() as session:
         first_doc = session.get(Document, first.document_id)
         second_doc = session.get(Document, second.document_id)
-        assert first_doc.status == "READ"
+        assert first_doc.status == "SUGGESTED"
         assert second_doc.status == "DUPLICATE"
         source = session.query(SourceFile).one()
         prov = (
