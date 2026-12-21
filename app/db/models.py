@@ -57,6 +57,33 @@ class Template(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
 
 
+class Connector(Base):
+    __tablename__ = "connectors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(Text)
+    account_email: Mapped[str | None] = mapped_column(Text)
+    email: Mapped[str | None] = mapped_column(Text)
+    account_name: Mapped[str | None] = mapped_column(Text)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    scopes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="connected")
+    secret_ref: Mapped[str | None] = mapped_column(Text)
+    token_ref: Mapped[str | None] = mapped_column(Text)
+    keyring_key: Mapped[str | None] = mapped_column(Text)
+    config_json: Mapped[str | None] = mapped_column(Text)
+    refresh_token: Mapped[str | None] = mapped_column(Text)
+    access_token: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[str | None] = mapped_column(Text)
+    connected_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+    last_used_at: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+    updated_at: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+
+
 class SourceFile(Base):
     __tablename__ = "source_files"
 

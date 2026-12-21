@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[2] / "app"
 
-NON_UI_DIRS = ("services", "pipeline", "ai", "db", "security", "workers", "letters")
+NON_UI_DIRS = ("services", "pipeline", "ai", "db", "security", "workers", "letters", "connectors")
 UI_FORBIDDEN = ("PySide6", "app.ui")
 
 
@@ -62,6 +62,7 @@ def test_ui_never_imports_the_database_or_sqlalchemy():
                     "app.pipeline",
                     "app.ai",
                     "app.letters",
+                    "app.connectors",
                 ),
             ):
                 violations.append(f"{path.relative_to(APP_ROOT)} imports {module}")

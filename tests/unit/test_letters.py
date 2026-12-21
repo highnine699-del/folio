@@ -346,7 +346,7 @@ def test_generate_name_clash(context, supervisor_actor, tmp_path):
             FieldSpec("amount", "number", "Amount"),
         ],
     )
-    fixed = datetime.datetime(2026, 3, 12, 10, 0, 0, tzinfo=datetime.timezone.utc)
+    fixed = datetime.datetime(2026, 3, 12, 10, 0, 0, tzinfo=datetime.UTC)
     context.letters._clock = lambda: fixed
     first = context.letters.generate(
         supervisor_actor,

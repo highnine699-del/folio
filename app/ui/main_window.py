@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
+from app.ui.screens.connectors import ConnectorsScreen
 from app.ui.screens.find import FindScreen
 from app.ui.screens.home import HomeScreen
 from app.ui.screens.letters import LettersScreen
@@ -36,6 +37,7 @@ class MainWindow(QMainWindow):
         review: Any = None,
         search: Any = None,
         letters: Any = None,
+        connectors: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -44,6 +46,7 @@ class MainWindow(QMainWindow):
         self._review_service = review
         self._search_service = search
         self._letters_service = letters
+        self._connectors_service = connectors
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -76,6 +79,11 @@ class MainWindow(QMainWindow):
         self.letters = LettersScreen(letters=letters, actor=actor)
         self.letters.back_requested.connect(self.go_home)
         self.stack.addWidget(self.letters)
+
+        self.connectors = ConnectorsScreen(connectors=connectors, actor=actor)
+        if hasattr(self.connectors, "back_requested"):
+            self.connectors.back_requested.connect(self.go_home)
+        self.stack.addWidget(self.connectors)
 
         self.placeholders: dict[str, PlaceholderScreen] = {}
         for key, title_key in PLACEHOLDER_TITLES.items():

@@ -27,7 +27,6 @@ FOUNDATIONAL_TABLES = {
 }
 
 LATER_PHASE_TABLES = {
-    "connectors",
     "automation_events",
     "automations",
     "automation_runs",
@@ -130,6 +129,32 @@ def test_templates_table_holds_phase_5_rows(db):
     with db.engine.connect() as conn:
         count = conn.execute(
             __import__("sqlalchemy").text("SELECT COUNT(*) FROM templates")
+        ).scalar_one()
+    assert count == 1
+
+
+def test_connectors_table_holds_phase_6_rows(db):
+    import json
+
+    scopes = json.dumps(["drive.file"])
+    with db.engine.begin() as conn:
+        conn.execute(
+            __import__("sqlalchemy").text(
+                "INSERT INTO connectors (provider, account_email, status, scopes, connected_at, created_at) "
+                "VALUES (:provider, :email, :status, :scopes, :connected, :created)"
+            ),
+            {
+                "provider": "google",
+                "email": "ada@example.com",
+                "status": "connected",
+                "scopes": scopes,
+                "connected": "2026-12-21T00:00:00+00:00",
+                "created": "2026-12-21T00:00:00+00:00",
+            },
+        )
+    with db.engine.connect() as conn:
+        count = conn.execute(
+            __import__("sqlalchemy").text("SELECT COUNT(*) FROM connectors")
         ).scalar_one()
     assert count == 1
 

@@ -13,6 +13,7 @@ from app.logging_setup import setup_logging
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.archive_service import ArchiveService
 from app.services.audit_service import AuditService
+from app.services.connector_service import ConnectorService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
 from app.services.letter_service import LetterService
@@ -44,6 +45,7 @@ class AppContext:
     review: ReviewService
     search: SearchService
     letters: LetterService
+    connectors: ConnectorService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -74,10 +76,11 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     review = ReviewService(factory, config, settings, audit, archive)
     search = SearchService(factory, config, settings, audit)
     letters = LetterService(factory, config, audit)
+    connectors = ConnectorService(factory, config, settings, audit)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
-    return AppContext(
+    context = AppContext(
         config=config,
         db=db,
         settings=settings,
@@ -90,10 +93,17 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         review=review,
         search=search,
         letters=letters,
+        connectors=connectors,
         runner=runner,
         tasks=tasks,
         theme=theme,
     )
+    # Flexible aliases for connector access.
+    context.connector = connectors
+    context.connections = connectors
+    context.connection = connectors
+    context.google = connectors
+    return context
 
 
 def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
@@ -115,6 +125,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         review=context.review,
         search=context.search,
         letters=context.letters,
+        connectors=context.connectors,
     )
     windows.append(main_window)
     main_window.show()

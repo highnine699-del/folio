@@ -265,6 +265,16 @@ TEXT: dict[str, str] = {
     "error_letter_fields_mismatch": "The fields do not match the placeholders in the template. Add a template again to start over.",
     "error_letter_generate_failed": "Folio could not make this letter. Close the file if it is open in Word and try again.",
     "error_letter_pdf_unavailable": "PDF was not made because Microsoft Word and LibreOffice were not found on this computer. The Word file is ready to open and print.",
+    # Connectors (Phase 6)
+    "connectors_heading": "Connections",
+    "connectors_connect": "Connect Google",
+    "connectors_disconnect": "Disconnect",
+    "connectors_test": "Test Connection",
+    "connectors_refresh": "Refresh",
+    "connectors_back": "Back to Home",
+    "connectors_not_available": "Connections are not available right now.",
+    "connectors_loaded": "Connections loaded.",
+    "connectors_empty": "No connections yet.",
 }
 
 
