@@ -38,6 +38,7 @@ class MainWindow(QMainWindow):
         search: Any = None,
         letters: Any = None,
         connectors: Any = None,
+        automations: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
         self._search_service = search
         self._letters_service = letters
         self._connectors_service = connectors
+        self._automations_service = automations
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None

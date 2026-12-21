@@ -27,9 +27,6 @@ FOUNDATIONAL_TABLES = {
 }
 
 LATER_PHASE_TABLES = {
-    "automation_events",
-    "automations",
-    "automation_runs",
     "usage_ledger",
     "page_embeddings",
 }

@@ -36,6 +36,8 @@ class GoogleClient:
         self.service = service
 
     def __getattr__(self, name: str) -> Any:
+        if name.startswith("send"):
+            raise AttributeError(f"GoogleClient does not allow {name!r}")
         if name not in ALLOWED_GOOGLE_METHODS:
             raise AttributeError(f"GoogleClient does not allow {name!r}")
         raise AttributeError(f"GoogleClient method {name!r} is not implemented")

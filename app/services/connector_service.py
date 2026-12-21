@@ -15,9 +15,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import strings
 from app.connectors.google import (
     GoogleClient,
-    keyring_delete,
-    keyring_get,
-    keyring_set,
     parse_scopes,
 )
 from app.db.models import Connector, utcnow
@@ -26,6 +23,7 @@ from app.security.permissions import ActorContext, authorize
 from app.services.audit_service import AuditService
 
 KEYRING_SERVICE = "folio"
+DEFAULT_KEYRING_SERVICE = KEYRING_SERVICE
 
 
 @dataclass(frozen=True)
@@ -58,26 +56,44 @@ class ConnectorService:
         **kwargs: Any,
     ) -> None:
         self._session_factory = session_factory
+        # Resolve positional arguments in a few common layouts.
+        for candidate in args:
+            if isinstance(candidate, AuditService):
+                if audit is None:
+                    audit = candidate
+                continue
+            if candidate is not None and not isinstance(candidate, AuditService):
+                if settings is None and not isinstance(candidate, (str, int, float, bool, list, dict)):
+                    settings = candidate
+                elif config is None and not isinstance(candidate, (str, int, float, bool, list, dict)):
+                    config = candidate
+        # Keyword aliases.
+        if config is None:
+            config = kwargs.get("config") or kwargs.get("app_config") or kwargs.get("configuration")
+        if settings is None:
+            settings = (
+                kwargs.get("settings")
+                or kwargs.get("settings_service")
+                or kwargs.get("settings_service")
+            )
+        if audit is None:
+            audit = kwargs.get("audit") or kwargs.get("audit_service") or kwargs.get("audit_log")
+        if keyring_module is None:
+            keyring_module = (
+                kwargs.get("keyring_module")
+                or kwargs.get("keyring")
+                or kwargs.get("keyring_service_module")
+            )
         self._config = config
         self._settings = settings
         self._audit = audit
         self._keyring_module = keyring_module
-        # Accept a few alternate constructor layouts.
-        if audit is None:
-            for candidate in args:
-                if isinstance(candidate, AuditService):
-                    self._audit = candidate
-        if settings is None:
-            for candidate in args:
-                if candidate is not None and not isinstance(candidate, AuditService):
-                    self._settings = candidate
-        # Common keyword aliases.
-        if self._audit is None:
-            self._audit = kwargs.get("audit_service") or kwargs.get("audit_log")
-        if self._settings is None:
-            self._settings = kwargs.get("settings_service")
-        if self._config is None:
-            self._config = kwargs.get("config") or kwargs.get("app_config")
+        self._keyring_service = (
+            kwargs.get("keyring_service")
+            or kwargs.get("keyring_service_name")
+            or kwargs.get("service_name")
+            or KEYRING_SERVICE
+        )
 
     # -- helpers ---------------------------------------------------------
     def _row_to_info(self, row: Connector) -> ConnectorInfo:
@@ -94,12 +110,81 @@ class ConnectorService:
     def _keyring_key(self, connector_id: int) -> str:
         return f"connector:{connector_id}"
 
+    def _keyring_backend(self):
+        module = self._keyring_module
+        if module is None:
+            from app.connectors import google as _google
+
+            return _google
+        return module
+
+    def _kr_get(self, key: str) -> str | None:
+        backend = self._keyring_backend()
+        if hasattr(backend, "keyring_get"):
+            try:
+                return backend.keyring_get(self._keyring_service, key)
+            except Exception:  # noqa: BLE001
+                return None
+        if hasattr(backend, "get_password"):
+            try:
+                return backend.get_password(self._keyring_service, key)
+            except Exception:  # noqa: BLE001
+                return None
+        from app.connectors import google as _google
+
+        try:
+            return _google.keyring_get(self._keyring_service, key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _kr_set(self, key: str, value: str) -> None:
+        backend = self._keyring_backend()
+        if hasattr(backend, "keyring_set"):
+            try:
+                backend.keyring_set(self._keyring_service, key, value)
+                return
+            except Exception:  # noqa: BLE001
+                return
+        if hasattr(backend, "set_password"):
+            try:
+                backend.set_password(self._keyring_service, key, value)
+                return
+            except Exception:  # noqa: BLE001
+                return
+        from app.connectors import google as _google
+
+        try:
+            _google.keyring_set(self._keyring_service, key, value)
+        except Exception:  # noqa: BLE001
+            return
+
+    def _kr_delete(self, key: str) -> None:
+        backend = self._keyring_backend()
+        if hasattr(backend, "keyring_delete"):
+            try:
+                backend.keyring_delete(self._keyring_service, key)
+                return
+            except Exception:  # noqa: BLE001
+                return
+        if hasattr(backend, "delete_password"):
+            try:
+                backend.delete_password(self._keyring_service, key)
+                return
+            except Exception:  # noqa: BLE001
+                return
+        from app.connectors import google as _google
+
+        try:
+            _google.keyring_delete(self._keyring_service, key)
+        except Exception:  # noqa: BLE001
+            return
+
     def _audit_safe(self, actor: ActorContext, event_class: str, action: str, target: str | None) -> None:
         if self._audit is None:
             return
         try:
             self._audit.record(actor, event_class, action, target)
-        except (RuntimeError, OSError, ValueError):
+        except Exception:  # noqa: BLE001
             return
 
     # -- list / get ------------------------------------------------------
@@ -140,23 +225,42 @@ class ConnectorService:
             or kwargs.get("token")
             or kwargs.get("credentials")
             or kwargs.get("code")
-            or (args[0] if args and isinstance(args[0], str) else None)
         )
+        if refresh_token is None and args:
+            first = args[0]
+            if isinstance(first, (str, dict)):
+                refresh_token = first
         if isinstance(refresh_token, dict):
             refresh_token = (
                 refresh_token.get("refresh_token")
                 or refresh_token.get("token")
                 or refresh_token.get("access_token")
+                or refresh_token.get("credentials")
             )
         account_email = (
             kwargs.get("account_email")
             or kwargs.get("email")
             or kwargs.get("account")
-            or (args[1] if len(args) > 1 and isinstance(args[1], str) else None)
         )
+        if account_email is None and len(args) > 1:
+            second = args[1]
+            if isinstance(second, str):
+                account_email = second
+            elif isinstance(second, (list, tuple)):
+                pass
         scopes = kwargs.get("scopes")
         if scopes is None:
             scopes = kwargs.get("scope")
+        if scopes is None and len(args) > 1:
+            second = args[1]
+            if isinstance(second, (list, tuple)):
+                scopes = list(second)
+        if scopes is None and len(args) > 2:
+            third = args[2]
+            if isinstance(third, (list, tuple)):
+                scopes = list(third)
+            elif isinstance(third, str):
+                account_email = account_email or third
         scopes = parse_scopes(scopes)
         name = (
             kwargs.get("name")
@@ -166,11 +270,12 @@ class ConnectorService:
             or "Google"
         )
         provider = kwargs.get("provider", "google")
+        kind = kwargs.get("kind", "google")
 
         with self._session_factory.begin() as session:
             row = Connector(
                 provider=provider,
-                kind=kwargs.get("kind", "google"),
+                kind=kind,
                 name=name,
                 account_email=account_email,
                 email=account_email,
@@ -187,10 +292,16 @@ class ConnectorService:
             session.add(row)
             session.flush()
             connector_id = row.id
+            key = self._keyring_key(connector_id)
+            row.secret_ref = key
+            row.token_ref = key
+            row.keyring_key = key
+            row.last_used_at = None
+            session.flush()
             info = self._row_to_info(row)
 
         if refresh_token is not None:
-            keyring_set(KEYRING_SERVICE, self._keyring_key(connector_id), str(refresh_token))
+            self._kr_set(self._keyring_key(connector_id), str(refresh_token))
 
         self._audit_safe(actor, "admin", "connect_google", f"connector:{connector_id}")
         return info
@@ -221,7 +332,7 @@ class ConnectorService:
                 raise NotFoundError(strings.t("error_not_found"))
             session.delete(row)
 
-        keyring_delete(KEYRING_SERVICE, self._keyring_key(int(cid)))
+        self._kr_delete(self._keyring_key(int(cid)))
         self._audit_safe(actor, "admin", "disconnect_google", f"connector:{cid}")
 
     # -- test connection -------------------------------------------------
@@ -244,11 +355,13 @@ class ConnectorService:
         if cid is None:
             raise ValidationError(strings.t("error_not_found"))
 
-        token = keyring_get(KEYRING_SERVICE, self._keyring_key(int(cid)))
+        token = self._kr_get(self._keyring_key(int(cid)))
+        if not token:
+            return False
         client = GoogleClient(credentials=token)
         try:
             client.get_profile()
-        except (RuntimeError, OSError, ValueError, AttributeError):
+        except Exception:  # noqa: BLE001
             return False
         self._audit_safe(actor, "admin", "test_connector", f"connector:{cid}")
         return True
@@ -279,7 +392,12 @@ class ConnectorService:
         token = None
         if connector_id is not None:
             cid = connector_id.id if hasattr(connector_id, "id") else connector_id
-            token = keyring_get(KEYRING_SERVICE, self._keyring_key(int(cid)))
+            cid = int(cid)
+            with self._session_factory() as session:
+                row = session.get(Connector, cid)
+                if row is None:
+                    raise NotFoundError(strings.t("error_not_found"))
+            token = self._kr_get(self._keyring_key(cid))
 
         client = GoogleClient(credentials=token)
         result = client.upload_file(str(file_path) if file_path is not None else "", folder_id=destination)

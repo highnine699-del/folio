@@ -13,6 +13,7 @@ from app.logging_setup import setup_logging
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.archive_service import ArchiveService
 from app.services.audit_service import AuditService
+from app.services.automation_service import AutomationService
 from app.services.connector_service import ConnectorService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
@@ -46,6 +47,7 @@ class AppContext:
     search: SearchService
     letters: LetterService
     connectors: ConnectorService
+    automations: AutomationService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -77,6 +79,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     search = SearchService(factory, config, settings, audit)
     letters = LetterService(factory, config, audit)
     connectors = ConnectorService(factory, config, settings, audit)
+    automations = AutomationService(factory, config, settings, audit)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -94,6 +97,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         search=search,
         letters=letters,
         connectors=connectors,
+        automations=automations,
         runner=runner,
         tasks=tasks,
         theme=theme,
@@ -103,6 +107,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     context.connections = connectors
     context.connection = connectors
     context.google = connectors
+    context.automation = automations
+    context.automations = automations
     return context
 
 
@@ -126,6 +132,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         search=context.search,
         letters=context.letters,
         connectors=context.connectors,
+        automations=context.automations,
     )
     windows.append(main_window)
     main_window.show()

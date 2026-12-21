@@ -251,3 +251,80 @@ class AppSetting(Base):
 
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class Automation(Base):
+    __tablename__ = "automations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str | None] = mapped_column(Text)
+    type: Mapped[str | None] = mapped_column(Text)
+    trigger: Mapped[str | None] = mapped_column(Text)
+    trigger_type: Mapped[str | None] = mapped_column(Text)
+    event: Mapped[str | None] = mapped_column(Text)
+    event_type: Mapped[str | None] = mapped_column(Text)
+    condition: Mapped[str | None] = mapped_column(Text)
+    conditions: Mapped[str | None] = mapped_column(Text)
+    conditions_json: Mapped[str | None] = mapped_column(Text)
+    filter: Mapped[str | None] = mapped_column(Text)
+    filters: Mapped[str | None] = mapped_column(Text)
+    filters_json: Mapped[str | None] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(Text)
+    action_type: Mapped[str | None] = mapped_column(Text)
+    action_config: Mapped[str | None] = mapped_column(Text)
+    config: Mapped[str | None] = mapped_column(Text)
+    config_json: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[int | None] = mapped_column(Integer, default=1)
+    is_enabled: Mapped[int | None] = mapped_column(Integer, default=1)
+    active: Mapped[int | None] = mapped_column(Integer, default=1)
+    is_active: Mapped[int | None] = mapped_column(Integer, default=1)
+    status: Mapped[str | None] = mapped_column(Text, default="active")
+    schedule: Mapped[str | None] = mapped_column(Text)
+    cron: Mapped[str | None] = mapped_column(Text)
+    interval_seconds: Mapped[int | None] = mapped_column(Integer)
+    run_at: Mapped[str | None] = mapped_column(Text)
+    next_run_at: Mapped[str | None] = mapped_column(Text)
+    last_run_at: Mapped[str | None] = mapped_column(Text)
+    connector_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("connectors.id"))
+    template_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("templates.id"))
+    document_type: Mapped[str | None] = mapped_column(Text)
+    department: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+    updated_at: Mapped[str | None] = mapped_column(Text)
+
+
+class AutomationRun(Base):
+    __tablename__ = "automation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    automation_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("automations.id"))
+    status: Mapped[str | None] = mapped_column(Text)
+    trigger_source: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[str | None] = mapped_column(Text)
+    finished_at: Mapped[str | None] = mapped_column(Text)
+    run_at: Mapped[str | None] = mapped_column(Text)
+    message: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)
+    detail_json: Mapped[str | None] = mapped_column(Text)
+    document_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+
+
+class AutomationEvent(Base):
+    __tablename__ = "automation_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    automation_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("automations.id"))
+    run_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("automation_runs.id"))
+    event_type: Mapped[str | None] = mapped_column(Text)
+    type: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)
+    detail_json: Mapped[str | None] = mapped_column(Text)
+    message: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+    created_at: Mapped[str | None] = mapped_column(Text)
