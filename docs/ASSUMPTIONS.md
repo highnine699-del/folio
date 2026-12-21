@@ -120,14 +120,16 @@ option that fits the specification.
 - The duplicate import copies to a temporary `.part` file for verification
   and removes only that temporary file. The stored original is not touched.
 
-### A-015 No sign-in screen yet: local session actor
-- The sign-in screen is not part of Phase 0 or Phase 1. To let the screens
-  call supervisor actions (for example cancelling a job), `app/main.py` asks
-  `UserService.start_local_session()` for the first supervisor as the current
-  actor. The method is allowed only without an actor and written up in
-  `SECURITY.md`.
-- This is a convenience for early phases. A sign-in screen must replace it
-  before real institutional data is used; the action is easy to remove later.
+### A-015 Sign-in screen (replaced the local session actor)
+- Phase 0 and Phase 1 had no sign-in screen and used a temporary local
+  session actor (`UserService.start_local_session`). That shortcut is now
+  removed.
+- The sign-in screen is shown at every start and after the first-run wizard.
+  The user types a name and PIN; the lockout, tries-left and locked messages
+  come from `UserService.sign_in`. A good sign-in opens the main window with
+  that actor.
+- There is no sign-out button yet. Closing Folio ends the session. The idle
+  lock (`lock_after_minutes`) is still to be built.
 
 ### A-016 How import failures are reported
 - A missing file, a folder that does not exist, or an unsupported suffix is
@@ -168,3 +170,52 @@ option that fits the specification.
 - Each completed import (normal or duplicate) writes one `audit_log` row with
   event class `change`, action `import_document` and the source file name as
   the target.
+
+## Phase 2 — Clean and read
+
+### A-021 Derivative folder layout
+- All derivatives of a source file live under
+  `derivatives/<source sha256>/` in the data root, with fixed names:
+  `pNNNN-original.png` (300 dpi page render), `pNNNN-enhanced.png` (cleaned
+  copy), `searchable.pdf`. Stored paths are relative to the data root, like
+  the stored originals.
+
+### A-022 Image sources
+- PDF pages are rendered at 300 dpi with PyMuPDF. JPG, PNG and multi-page
+  TIFF frames are saved frame by frame as PNG page renders at 300 dpi (the
+  frame size is kept, no resampling). Enhancement and OCR then run on those
+  page renders for every file type.
+
+### A-023 Page confidence, chosen variant and low-confidence flag
+- Page confidence is the mean of the word confidences above zero from
+  `pytesseract.image_to_data`, rounded to two decimals. A page with no words
+  gets confidence `None` and empty text.
+- The higher-confidence variant is chosen and written to
+  `pages.selected_ocr`. A tie (including two `None` values) keeps `original`.
+- A page is flagged low-confidence when the chosen confidence is below
+  `ocr_confidence_threshold` (default 70). The flag is shown on the Pages and
+  text screen, not stored in the database.
+
+### A-024 Blank pages
+- A blank page gives empty text for both variants, no error, and still gets
+  its 300 dpi render, enhanced copy and a page in the searchable PDF.
+
+### A-025 Pages and text screen
+- See Pages is enabled only for a finished job whose document is not a
+  duplicate. Operators and supervisors can open it; the system actor cannot.
+  Opening a document writes one `read` audit row with action `open_document`.
+- The screen is a simple viewer for the Phase 2 demo. Changing the chosen OCR
+  variant belongs to the Phase 3 Review Studio (`select_ocr_variant`).
+
+### A-026 Cancellation during clean and read
+- The job status is checked before and between pages. Work already committed
+  stays recorded; nothing is deleted. A cancelled job stays cancelled.
+
+### A-027 Tesseract location
+- Tesseract is expected in PATH on Windows (16.2). `FOLIO_TESSERACT_CMD` can
+  point to another executable. A missing Tesseract gives the plain message
+  `error_ocr_unavailable` and a failed job; clean work already done is kept.
+
+### A-028 Done message after reading
+- A finished normal import shows: "Cleaned and read. Choose See Pages to
+  check the text." Duplicate jobs keep the duplicate message.

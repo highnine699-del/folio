@@ -133,17 +133,137 @@ and any new dependency.
 - `app/main.py` starts the watcher on the chosen scan folder, resumes
   unfinished jobs as the system actor, and stops the watcher on exit.
 
-### D-016 Local session actor until a sign-in screen exists
-- There is still no sign-in screen. `app/main.py` opens the main window with
-  `UserService.start_local_session()`, which returns the first supervisor as
-  the `ActorContext`.
-- `start_local_session` is allowed only without a signed-in actor (an
-  anonymous action). Any signed-in actor is refused. The choice is recorded
-  in `ASSUMPTIONS.md` as A-015 and in `SECURITY.md`.
+### D-016 Local session actor (removed)
+- Phase 1 used `UserService.start_local_session()` as a temporary shortcut
+  while there was no sign-in screen. It is now removed (see D-018).
 
 ### D-017 No new tables or migration in Phase 1
 - Intake uses only the foundational tables from `0001_initial`; no new
   migration is added. `requirements.lock` is unchanged.
+
+## Phase 1 follow-up — Sign-in screen
+
+### D-018 Sign-in screen replaces the local session actor
+- `app/ui/screens/signin.py` adds `SignInScreen`: name, PIN, a plain error
+  line and a Sign In button. A good sign-in emits the `ActorContext` from
+  `UserService.sign_in` (lockout, tries left and lock message come from the
+  service).
+- `app/main.py` shows the sign-in screen at every start, and after the
+  first-run wizard finishes. Signing in opens the main window with that
+  actor and starts the scan folder watcher.
+- `UserService.start_local_session` and its permission row and anonymous
+  action are deleted. No screen or service can open a session without a PIN.
+- There is no sign-out button yet; closing Folio ends the session.
+
+## Phase 2 — Clean and read
+
+### D-019 Pipeline stages for Phase 2: enhance, then read
+- Import jobs keep the Phase 1 stages and then run two more stages:
+  - `enhance`: render every page at 300 dpi and make an enhanced copy;
+    document status becomes `ENHANCED`.
+  - `read`: run OCR on both variants, choose the higher-confidence variant,
+    build the searchable PDF; document status becomes `READ` and the job
+    becomes `done`.
+- `enhance` and `read` are part of the same `IngestService.import_file` run.
+  `resume_unfinished_jobs` checks the document status and the verified output
+  files and continues from the last verified stage (received, enhance or
+  read).
+- No new tables and no new migration: Phase 2 uses `document_files`,
+  `page_ocr_results`, `pages.selected_ocr`, `documents.status` and
+  `provenance_log` from `0001_initial` (16.5). `requirements.lock` is
+  unchanged.
+- Provenance rows: `enhanced` (derivative paths and hashes) and `read`
+  (per-page confidences, chosen variant, searchable PDF path and the exact
+  page inputs).
+
+### D-020 Derivative files and idempotent stages
+- Derivatives live under `derivatives/<source sha256>/` with fixed names:
+  `pNNNN-original.png` (page render), `pNNNN-enhanced.png` (enhanced copy),
+  `searchable.pdf`. Fixed names mean running a stage again replaces the same
+  file and never makes a second copy.
+- Every file is written to a temporary `.part` file and moved into place.
+  Each `document_files` row is committed right after its file is written and
+  stores the file's SHA-256. A stage is verified when its rows exist and the
+  files still match those hashes; verified work is reused on resume.
+- Parent links follow 16.5: a page render's parent is the source file; an
+  enhanced page's parent is its page render; the searchable PDF's parent is
+  the source file and its exact page inputs are in `provenance_log`.
+
+### D-021 Enhancement method (OpenCV, Pillow already in 16.3)
+- Steps per page: estimate paper brightness on a small copy (morphological
+  close plus blur), divide it out to remove shadows and uneven lighting;
+  median blur to remove speckle noise; deskew by a projection-profile angle
+  search over ±6° (0.5° coarse, 0.1° fine) and rotate with white fill; stretch
+  faded ink to dark and paper to white with a percentile stretch and a slight
+  gamma. Pages with almost no ink (for example blank pages) are left
+  unchanged. The original render is never edited.
+- The result is deterministic: the same input image gives the same output
+  bytes.
+
+### D-022 OCR and the chosen variant
+- OCR uses `pytesseract.image_to_data` (language from `ocr_language`, default
+  `eng`). Page text is joined line by line. Page confidence is the mean of
+  word confidences above zero; a page with no words gets confidence `None`
+  and empty text, without an error (blank pages).
+- Both variants are stored in `page_ocr_results`. The variant with the higher
+  confidence is chosen and written to `pages.selected_ocr`; a tie or two
+  `None` values choose `original`.
+- Tesseract is found on PATH (Windows setup, 16.2) or with the
+  `FOLIO_TESSERACT_CMD` environment variable. If it is missing, the read
+  stage fails with a plain message and a retryable flag; the completed clean
+  work is kept.
+
+### D-023 Searchable PDF
+- For each page the chosen variant image is placed on a PDF page at its
+  300 dpi size, and Tesseract's PDF output for the same image is overlaid
+  with PyMuPDF `show_pdf_page`, so the page looks like the chosen image and
+  the text can be searched. The file is saved with `no_new_id` so re-runs
+  give the same bytes.
+
+### D-024 Pages and text screen
+- `ReadingService.open_document` (action `search_documents`) returns page
+  image paths, both OCR texts, both confidences, the chosen variant and a
+  low-confidence flag (chosen confidence below `ocr_confidence_threshold`).
+  It writes one `read` audit row `open_document` with target
+  `document:<id>`.
+- The Scan or Add Papers screen gets a See Pages button for a finished job
+  that is not a duplicate. It opens the Pages and text screen: original and
+  cleaned page images side by side, the text read from each with the
+  confidence, which text Folio chose and the plain low-confidence warning.
+  Switching the chosen OCR variant belongs to the Phase 3 Review Studio
+  (`ReviewService.select_ocr_variant`).
+
+### D-025 OCR quality gate and fixtures (16.8)
+- `tests/fixtures/degraded_scans.py` makes two clean pages with known text at
+  300 dpi and damages them: rotation up to 3°, faded ink, noise, a shadow
+  gradient, a signature-like scribble and a stamp. The ground truth is saved
+  as text. The generator is deterministic (fixed seeds).
+- `tests/fixtures/ocr_eval.py` measures character error rate with rapidfuzz
+  (whitespace collapsed, case ignored) for original, enhanced and selected.
+  `tests/fixtures/ocr_baseline.json` holds the baseline: original mean CER
+  0.8107, enhanced 0.0, selected 0.0 on 2 samples / 2 pages.
+  `tests/fixtures/make_ocr_baseline.py` recalculates the baseline file.
+- `tests/unit/test_ocr_quality.py` fails if the selected mean CER is more
+  than 2 percentage points worse than the baseline, and checks that every
+  output PDF opens and has findable text. Real, non-sensitive scans can be
+  added to the generator later.
+
+### D-026 Test helpers changed for the new stages
+- `tests/unit/file_factory.py` `make_pdf` now uses a small 300x200 pt page so
+  300 dpi OCR stays quick in tests; `make_blank_pdf` was added for blank-page
+  tests.
+- Phase 1 tests were updated for the new pipeline result: documents end
+  `READ`, done imports carry the `read_done_message`, job events include
+  `enhance done` and `read done`, and provenance has `received`, `enhanced`
+  and `read` rows. The `start_local_session` tests were replaced by sign-in
+  screen tests.
+
+### D-027 Running Tesseract on the build machine (VM-only)
+- The Linux build machine has no system Tesseract. Ubuntu packages were
+  extracted under `.apt/tess` (ignored by git, not part of the project).
+  `tests/fixtures/tesseract_env.py` adds those folders to PATH,
+  LD_LIBRARY_PATH and TESSDATA_PREFIX for tests when they exist. Windows uses
+  Tesseract from PATH as in 16.2. No project dependency was added.
 
 ## Later phases
 (none yet)

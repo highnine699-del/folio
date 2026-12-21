@@ -1,7 +1,7 @@
 # Folio Architecture
 
 Folio is a Windows desktop app built with Python and PySide6. This page
-describes what exists after Phase 1 and how the parts fit together.
+describes what exists after Phase 2 and how the parts fit together.
 
 ## Layers (top to bottom)
 
@@ -10,9 +10,9 @@ describes what exists after Phase 1 and how the parts fit together.
 2. **Services** (`app/services/`) — application logic that takes and returns
    plain data objects, checks the actor's permission, writes audit rows, and
    raises typed errors with plain-language messages.
-3. **Engines** (`app/pipeline/` now holds intake hashing, verified copy and
-   page probing; `app/connectors/`, `app/automation/`, `app/letters/`,
-   `app/ai/` come in later phases).
+3. **Engines** (`app/pipeline/` now holds intake hashing, verified copy,
+   page probing, 300 dpi page rendering, enhancement and OCR; `app/connectors/`,
+   `app/automation/`, `app/letters/`, `app/ai/` come in later phases).
 4. **Storage** (`app/db/`, `app/config.py`, later the keyring) — SQLite through
    SQLAlchemy 2.x, Alembic migrations, and files under one data root.
 
@@ -46,11 +46,18 @@ app/
     user_service.py      first supervisor, sign-in with lockout, user admin
     job_service.py       ingest_jobs and job_events records
     ingest_service.py    import_file, import_folder, get/list jobs, cancel,
-                         resume, verify original, duplicate detection
+                         resume, verify original, duplicate detection,
+                         enhance and read stages
+    reading_service.py   open_document: page images, both OCR texts,
+                         confidence, chosen variant, low-confidence flag
   pipeline/
     receive.py           file kinds, SHA-256, verified copy, read-only,
                          verify_original
     probe.py             page count and readability (PyMuPDF, Pillow)
+    render.py            300 dpi page renders (PyMuPDF, Pillow), atomic write
+    enhance.py           deskew, denoise, lighting correction, contrast boost
+    ocr.py               Tesseract page OCR, confidence, chosen variant,
+                         searchable PDF (Tesseract PDF + PyMuPDF)
   workers/
     runner.py          thread-pool job runner (StageResult, JobRunner)
     tasks.py           BackgroundTasks pool for UI service calls
@@ -58,15 +65,20 @@ app/
   ui/
     strings.py         re-exports app.strings
     theme.py           ThemeManager: text size and high contrast
-    main_window.py     QStackedWidget: home + placeholder screens
+    main_window.py     QStackedWidget: home, scan, pages and text, placeholders
     screens/
+      signin.py        name and PIN sign-in with lockout
       home.py          four big buttons + recent activity
-      scan.py          Scan or Add Papers: drag and drop, jobs, cancel
+      scan.py          Scan or Add Papers: drag and drop, jobs, cancel,
+                       See Pages
+      reading.py       original and cleaned page with the text and confidence
       placeholders.py  "not ready yet" screens with Back to Home
       first_run.py     two-step first-run setup wizard
 tests/
   unit/                migration, security, jobs, ingest, watcher, layering,
-                       UI tests
+                       reading, OCR quality, UI tests
+  fixtures/            degraded scan generator, CER measurement,
+                       ocr_baseline.json, baseline script
 docs/                  DECISIONS, ASSUMPTIONS, ARCHITECTURE, SECURITY
 data/                  local data folder (contents are gitignored)
 ```
@@ -92,29 +104,30 @@ Created by `0001_initial`, exactly as in specification 16.5:
 table `pages_fts` (a regular FTS5 table that stores its text).
 
 Default settings are inserted by the same migration. Later-phase tables are
-not created yet; each phase adds its own migration. Phase 1 adds no new
-table and no new migration.
+not created yet; each phase adds its own migration. Phase 1 and Phase 2 add
+no new table and no new migration.
 
-## Request flow (Phase 0)
+## Request flow
 
 1. `app.main.main()` creates the `QApplication`, calls `build_context()` and
    applies the theme.
 2. `build_context()` creates the folders, starts logging, opens and migrates
-   the database, and wires the services, the job runner and the theme.
+   the database, and wires the services, the job runner, the tasks pool and
+   the theme.
 3. If no user exists, `FirstRunWizard` runs: text size, supervisor name and
    PIN, archive folder, scan folder. Finishing creates the supervisor and the
-   folders, then opens `MainWindow`.
-4. `MainWindow` shows the home screen with four buttons. Scan or Add Papers
-   opens the scan screen; the other three open placeholder screens with
-   Back to Home.
+   folders and shows the sign-in screen.
+4. `SignInScreen` takes name and PIN (`UserService.sign_in`, with lockout). A
+   good sign-in opens `MainWindow` with that actor; the home screen shows the
+   four buttons. Scan or Add Papers opens the scan screen; the other three
+   open placeholder screens with Back to Home.
 5. The `JobRunner` runs a stage on a worker thread, records stage data and
    one `job_events` row, and returns a `StageResult` to the caller.
 
 ## Intake flow (Phase 1)
 
-1. `app/main.py` opens the local session actor
-   (`UserService.start_local_session`), resumes unfinished jobs as the system
-   actor, and starts `IncomingWatcher` on the chosen scan folder.
+1. `app/main.py` opens the main window after sign-in, resumes unfinished jobs
+   as the system actor, and starts `IncomingWatcher` on the scan folder.
 2. A file arrives by drag and drop, the Add Files button, Import Scan Folder,
    or the watcher. The watcher waits until the file size and modified time
    stop changing (settle time 1.0 s) before it imports.
@@ -136,6 +149,32 @@ table and no new migration.
    plain message and no partial rows. Re-verification of stored originals is
    available through `IngestService.verify_source_file` for review and
    export in later phases.
+
+## Clean and read flow (Phase 2)
+
+After the `record` stage, the same job runs two more stages:
+
+1. `enhance`: render every page at 300 dpi in `derivatives/<sha256>/`
+   (`pNNNN-original.png`, parent = source file), then write the cleaned page
+   (`pNNNN-enhanced.png`, parent = page render) with deskew, denoise, lighting
+   correction and contrast boost. Each file row is committed with its hash as
+   soon as the file is written. Status becomes `ENHANCED`.
+2. `read`: OCR both variants with Tesseract (`image_to_data`), store both
+   rows in `page_ocr_results`, choose the higher mean word confidence and
+   write it to `pages.selected_ocr`. Build `searchable.pdf` from the chosen
+   page images with Tesseract PDF output overlaid in PyMuPDF. Status becomes
+   `READ` and the job is done.
+3. On a crash, `resume_unfinished_jobs` checks the verified files and hashes
+   and continues from the last verified stage; fixed derivative names mean a
+   second run makes no duplicate files.
+4. On the Scan screen, See Pages opens the Pages and text screen
+   (`ReadingService.open_document`): original and cleaned page side by side,
+   the text read from each, the confidences, which text was chosen and the
+   low-confidence warning. Opening writes a `read` audit row.
+5. The OCR quality gate lives in `tests/fixtures` and
+   `tests/unit/test_ocr_quality.py`: generated degraded scans, CER with
+   rapidfuzz, and a baseline that may not worsen by more than 2 percentage
+   points.
 
 ## Error handling
 

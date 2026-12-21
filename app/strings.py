@@ -93,6 +93,31 @@ TEXT: dict[str, str] = {
     "job_status_failed": "Failed",
     "job_status_cancelled": "Cancelled",
     "duplicate_message": "This file is already in Folio. The first copy is document {document_id}.",
+    "scan_see_pages": "See Pages",
+    "read_done_message": "Cleaned and read. Choose See Pages to check the text.",
+    # Sign in
+    "signin_window_title": "Sign in to Folio",
+    "signin_heading": "Sign in to Folio",
+    "signin_hint": "Type your name and PIN, then choose Sign In.",
+    "signin_name": "Your name",
+    "signin_pin": "Your PIN",
+    "signin_button": "Sign In",
+    # Pages and text (Phase 2)
+    "reading_heading": "Pages and text",
+    "reading_page_label": "Page {page} of {total}",
+    "reading_original_heading": "Original page",
+    "reading_cleaned_heading": "Cleaned page",
+    "reading_text_original": "Text from the original",
+    "reading_text_cleaned": "Text from the cleaned page",
+    "reading_confidence": "Confidence: {confidence}",
+    "reading_no_text": "Folio found no text on this page.",
+    "reading_selected": "Folio chose this text.",
+    "reading_low_confidence": "The page is hard to read. Please check it before approving.",
+    "reading_previous": "Previous Page",
+    "reading_next": "Next Page",
+    "reading_back": "Back to Scan",
+    "reading_no_pages": "There are no pages to show for this document.",
+    "reading_image_missing": "The page image is not there. Add the file again to read it.",
     # Phase 1 errors
     "error_file_missing": "Folio cannot find this file. Check that it is still in the folder and try again.",
     "error_folder_missing": "Folio cannot find this folder. Choose another folder and try again.",
@@ -103,6 +128,12 @@ TEXT: dict[str, str] = {
     "error_copy_mismatch": "The saved copy does not match the original file. Please add the file again.",
     "error_source_missing": "The file for this job is no longer there. Add it again from its folder.",
     "error_setup_not_done": "Setup is not finished yet. Please complete setup first.",
+    # Phase 2 errors
+    "error_ocr_unavailable": "Folio could not read the text because the reading tool (Tesseract) is not installed. Install Tesseract and try again.",
+    "error_ocr_failed": "Folio could not read the text on this page. Try adding the file again.",
+    "error_render_failed": "Folio could not prepare the page images. Try adding the file again.",
+    "error_enhance_failed": "Folio could not clean this page. Try adding the file again.",
+    "error_searchable_pdf_failed": "Folio could not build the searchable PDF. Try adding the file again.",
 }
 
 

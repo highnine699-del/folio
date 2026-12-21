@@ -8,12 +8,25 @@ from PIL import Image
 
 
 def make_pdf(path: Path, pages: int = 1, text: str = "Sample page") -> Path:
+    """Small text PDF. The page is small so 300 dpi OCR stays quick in tests."""
     import pymupdf
 
     doc = pymupdf.open()
     for index in range(pages):
-        page = doc.new_page()
-        page.insert_text((72, 72), f"{text} {index + 1}")
+        page = doc.new_page(width=300, height=200)
+        page.insert_text((24, 70), f"{text} {index + 1}", fontsize=14)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def make_blank_pdf(path: Path, pages: int = 1) -> Path:
+    """PDF with empty pages and no text at all."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    for _index in range(pages):
+        doc.new_page(width=300, height=200)
     doc.save(str(path))
     doc.close()
     return path

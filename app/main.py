@@ -14,10 +14,12 @@ from app.security.permissions import SYSTEM_ACTOR
 from app.services.audit_service import AuditService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
+from app.services.reading_service import ReadingService
 from app.services.settings_service import SettingsService
 from app.services.user_service import UserService
 from app.ui.main_window import MainWindow
 from app.ui.screens.first_run import FirstRunWizard
+from app.ui.screens.signin import SignInScreen
 from app.ui.theme import ThemeManager
 from app.workers.runner import JobRunner
 from app.workers.tasks import BackgroundTasks
@@ -33,6 +35,7 @@ class AppContext:
     jobs: JobService
     audit: AuditService
     ingest: IngestService
+    reading: ReadingService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -57,7 +60,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     settings = SettingsService(factory)
     users = UserService(factory, settings, audit)
     jobs = JobService(factory, audit)
-    ingest = IngestService(factory, audit, jobs, config)
+    ingest = IngestService(factory, audit, jobs, config, settings=settings)
+    reading = ReadingService(factory, config, settings, audit)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -69,15 +73,15 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         jobs=jobs,
         audit=audit,
         ingest=ingest,
+        reading=reading,
         runner=runner,
         tasks=tasks,
         theme=theme,
     )
 
 
-def _open_main_window(context: AppContext, windows: list) -> MainWindow:
-    """Open the main window with the local session actor and the folder watcher."""
-    actor = context.users.start_local_session()
+def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
+    """Open the main window for the signed-in actor and start the folder watcher."""
     incoming_value = context.settings.get(actor, "incoming_folder")
     incoming = Path(incoming_value) if incoming_value else context.config.incoming_dir
     incoming.mkdir(parents=True, exist_ok=True)
@@ -91,10 +95,26 @@ def _open_main_window(context: AppContext, windows: list) -> MainWindow:
         actor=actor,
         scan_folder=str(incoming),
         watching=watcher.running,
+        reading=context.reading,
     )
     windows.append(main_window)
     main_window.show()
     return main_window
+
+
+def _show_sign_in(context: AppContext, windows: list) -> SignInScreen:
+    """Show the sign-in screen. A good sign-in opens the main window."""
+    signin = SignInScreen(context.users)
+    windows.append(signin)
+
+    def _on_signed_in(actor) -> None:
+        _open_main_window(context, actor, windows)
+        if signin in windows:
+            windows.remove(signin)
+        signin.close()
+
+    signin.signed_in.connect(_on_signed_in)
+    return signin
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,17 +133,18 @@ def main(argv: list[str] | None = None) -> int:
         window = FirstRunWizard(
             context.config, context.users, context.settings, context.theme
         )
-    else:
-        window = _open_main_window(context, windows)
-    windows.append(window)
-    window.show()
 
-    def _on_setup_finished() -> None:
-        _open_main_window(context, windows)
-        window.close()
+        def _on_setup_finished() -> None:
+            window.close()
+            signin = _show_sign_in(context, windows)
+            signin.show()
 
-    if isinstance(window, FirstRunWizard):
         window.finished.connect(_on_setup_finished)
+        windows.append(window)
+        window.show()
+    else:
+        signin = _show_sign_in(context, windows)
+        signin.show()
 
     try:
         return app.exec()

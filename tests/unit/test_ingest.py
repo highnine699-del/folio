@@ -74,7 +74,7 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
 
     assert job.status == "done"
     assert job.document_id is not None
-    assert job.message is None
+    assert job.message == strings.t("read_done_message")
     assert job.source == "import"
 
     with context.db.session() as session:
@@ -90,7 +90,7 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
         assert stat.S_IMODE(stored.stat().st_mode) & 0o222 == 0
 
         document = session.get(Document, job.document_id)
-        assert document.status == "RECEIVED"
+        assert document.status == "READ"
         assert document.title is None
 
         ranges = session.query(DocumentSourceRange).all()
@@ -101,15 +101,19 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
         pages = session.query(Page).order_by(Page.page_no).all()
         assert [(p.page_no, p.source_page_no) for p in pages] == [(1, 1), (2, 2), (3, 3)]
         assert all(p.source_file_id == source.id for p in pages)
-        assert all(p.selected_ocr is None for p in pages)
+        assert all(p.selected_ocr in ("original", "enhanced") for p in pages)
 
         link = session.query(JobDocument).one()
         assert (link.job_id, link.document_id) == (job.id, document.id)
 
-        provenance = session.query(ProvenanceLog).one()
-        assert provenance.document_id == document.id
-        assert provenance.stage == "received"
-        detail = json.loads(provenance.detail_json)
+        provenance = (
+            session.query(ProvenanceLog)
+            .filter(ProvenanceLog.document_id == document.id)
+            .all()
+        )
+        assert {row.stage for row in provenance} == {"received", "enhanced", "read"}
+        received = next(row for row in provenance if row.stage == "received")
+        detail = json.loads(received.detail_json)
         assert detail["sha256"] == expected_sha
         assert detail["page_count"] == 3
         assert detail["copy_verified"] is True
@@ -123,6 +127,8 @@ def test_import_pdf_records_everything(context, actor, tmp_path):
         ("hash", "done"),
         ("probe", "done"),
         ("record", "done"),
+        ("enhance", "done"),
+        ("read", "done"),
     ]
     audit_actions = [e.action for e in context.audit.list_events(actor)]
     assert "import_document" in audit_actions
@@ -152,7 +158,7 @@ def test_same_file_twice_gives_duplicate_pointing_to_first(context, actor, tmp_p
     with context.db.session() as session:
         first_doc = session.get(Document, first.document_id)
         second_doc = session.get(Document, second.document_id)
-        assert first_doc.status == "RECEIVED"
+        assert first_doc.status == "READ"
         assert second_doc.status == "DUPLICATE"
         source = session.query(SourceFile).one()
         prov = (
@@ -422,10 +428,13 @@ def test_resume_unfinished_jobs(context, actor, operator, tmp_path):
     with context.db.session_factory.begin() as session:
         db_job = session.get(IngestJob, pending.id)
         db_job.status = "running"
+    before = _counts(context)
     again = context.ingest.resume_unfinished_jobs(actor)
     assert again[0].status == "done"
     assert _counts(context)["source_files"] == 1
     assert _counts(context)["documents"] == 1
+    assert _counts(context)["document_files"] == before["document_files"]
+    assert _counts(context)["pages"] == before["pages"]
 
 
 # -- permissions ---------------------------------------------------------
@@ -449,16 +458,3 @@ def test_permissions_for_ingest(context, actor, operator, tmp_path):
     context.ingest.cancel_job(operator, pending.id)
     assert context.ingest.get_job(operator, pending.id).status == "cancelled"
 
-
-def test_start_local_session(context, actor):
-    session_actor = context.users.start_local_session()
-    assert session_actor.user_id == actor.user_id
-    assert session_actor.role == "supervisor"
-    with pytest.raises(PermissionDenied):
-        context.users.start_local_session(actor)
-
-
-def test_start_local_session_needs_a_supervisor(context):
-    with pytest.raises(ValidationError) as exc:
-        context.users.start_local_session()
-    assert exc.value.message == strings.t("error_setup_not_done")

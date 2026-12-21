@@ -1,6 +1,6 @@
 # Folio Security Notes
 
-Phase 0 security as built. Later phases add connectors, encryption and backup.
+Security as built through Phase 2. Later phases add connectors, encryption and backup.
 
 ## Roles
 
@@ -59,15 +59,32 @@ Phase 0 security as built. Later phases add connectors, encryption and backup.
   event. An unfinished copy made by that job is removed; committed originals
   and the user's source file are never touched.
 
-### Local session actor (temporary)
+### Sign-in screen
 
-- There is no sign-in screen yet. `app/main.py` opens the main window with
-  `UserService.start_local_session()`, which returns the first supervisor as
-  the current actor. It is allowed only without a signed-in actor.
-- This means anyone who can open the app on the computer has the first
-  supervisor's permissions until a sign-in screen replaces it. It relies on
-  the same limit as PINs: a local administrator can already read the database.
-- Replace this with a sign-in screen before real institutional data is used.
+- `app/main.py` shows `SignInScreen` at every start and after the first-run
+  wizard. The user types a name and PIN; `UserService.sign_in` applies the
+  lockout and returns the `ActorContext` that is passed to every service call.
+- The temporary local session shortcut (`start_local_session`) is removed:
+  no screen or service can open a session without a PIN.
+- A good sign-in writes an `admin` audit row `sign_in`; a failed try writes
+  `sign_in_failed`. PINs are never logged or stored in plain text.
+- There is no sign-out button yet; closing Folio ends the session. The idle
+  lock from `lock_after_minutes` is still to be built.
+
+## Clean and read (Phase 2)
+
+- The original file and its 300 dpi page renders are never changed. The
+  cleaned page is always a separate derivative file, so signatures and stamps
+  stay as scanned in the original record.
+- Derivative files are written under `derivatives/<source sha256>/` and each
+  `document_files` row stores the file's SHA-256. A stage is verified again
+  from those hashes when a job resumes.
+- Opening a document on the Pages and text screen writes a `read` audit row
+  `open_document` with the document id. Search queries are not stored.
+- Tesseract runs locally; no document text leaves the computer in Phase 2.
+  OCR text is stored in `page_ocr_results` only, never in logs.
+- If Tesseract is not installed, the job fails with a plain message and the
+  clean work already done is kept.
 
 ## Logs
 

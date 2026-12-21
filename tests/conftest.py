@@ -7,8 +7,18 @@ and its own freshly migrated database under tmp_path.
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+if str(FIXTURES_DIR) not in sys.path:
+    sys.path.insert(0, str(FIXTURES_DIR))
+
+from tesseract_env import configure_local_tesseract
+
+configure_local_tesseract()
 
 import pytest
 

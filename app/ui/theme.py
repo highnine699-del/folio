@@ -116,6 +116,11 @@ class ThemeManager:
         QLineEdit:focus {{ border: 3px solid {accent}; }}
         QListWidget {{ font-size: {font_pt}pt; background-color: {field_bg}; color: {fg};
             border: 2px solid {border}; border-radius: 8px; }}
+        QPlainTextEdit {{
+            font-size: {font_pt}pt; padding: 8px;
+            background-color: {field_bg}; color: {fg};
+            border: 2px solid {border}; border-radius: 6px;
+        }}
         """
 
     def apply(self, app: QApplication | None = None) -> None:

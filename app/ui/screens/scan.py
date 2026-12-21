@@ -32,6 +32,7 @@ logger = logging.getLogger("folio.ui")
 
 class ScanScreen(QWidget):
     back_requested = Signal()
+    open_reading = Signal(int)
 
     def __init__(
         self,
@@ -52,6 +53,7 @@ class ScanScreen(QWidget):
         self.watching = watching
         self._results: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._last_message_job_id: int | None = None
+        self._jobs: list[Any] = []
         self.ready = ingest is not None and tasks is not None and actor is not None
 
         layout = QVBoxLayout(self)
@@ -89,10 +91,19 @@ class ScanScreen(QWidget):
         self.cancel_button = QPushButton(t("scan_cancel_job"))
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_selected)
+        self.see_pages_button = QPushButton(t("scan_see_pages"))
+        self.see_pages_button.setObjectName("seePagesButton")
+        self.see_pages_button.setEnabled(False)
+        self.see_pages_button.clicked.connect(self.open_selected_pages)
         self.back_button = QPushButton(t("scan_back"))
         self.back_button.setObjectName("backButton")
         self.back_button.clicked.connect(self.back_requested.emit)
-        for button in (self.add_button, self.folder_button, self.cancel_button):
+        for button in (
+            self.add_button,
+            self.folder_button,
+            self.cancel_button,
+            self.see_pages_button,
+        ):
             buttons.addWidget(button)
         buttons.addStretch(1)
         buttons.addWidget(self.back_button)
@@ -258,12 +269,41 @@ class ScanScreen(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, job.id)
             self.jobs_list.addItem(item)
         self.jobs_list.blockSignals(False)
+        self._jobs = jobs
         self.empty_label.setVisible(not jobs)
         self.cancel_button.setEnabled(False)
+        self.see_pages_button.setEnabled(False)
         if jobs and jobs[0].id != self._last_message_job_id:
             self._last_message_job_id = jobs[0].id
             self.message_label.setText(jobs[0].message or "")
         return jobs
 
+    def _selected_job(self) -> Any:
+        item = self.jobs_list.currentItem()
+        if item is None:
+            return None
+        job_id = item.data(Qt.ItemDataRole.UserRole)
+        for job in self._jobs:
+            if job.id == job_id:
+                return job
+        return None
+
+    def open_selected_pages(self) -> None:
+        job = self._selected_job()
+        if job is None or job.document_id is None:
+            return
+        if job.duplicate_of_document_id is not None:
+            return
+        self.open_reading.emit(int(job.document_id))
+
     def _selection_changed(self) -> None:
-        self.cancel_button.setEnabled(self.ready and self.jobs_list.currentItem() is not None)
+        selected = self.jobs_list.currentItem() is not None
+        self.cancel_button.setEnabled(self.ready and selected)
+        job = self._selected_job()
+        self.see_pages_button.setEnabled(
+            self.ready
+            and job is not None
+            and job.document_id is not None
+            and job.duplicate_of_document_id is None
+            and job.status == "done"
+        )

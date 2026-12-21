@@ -27,20 +27,23 @@ from app import strings
 from app.config import AppConfig
 from app.db.models import (
     Document,
+    DocumentFile,
     DocumentSourceRange,
     IngestJob,
     JobDocument,
     JobEvent,
     Page,
+    PageOcrResult,
     ProvenanceLog,
     SourceFile,
     utcnow,
 )
 from app.errors import FolioError, NotFoundError, ValidationError
-from app.pipeline import probe, receive
+from app.pipeline import enhance, ocr, probe, receive, render
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 from app.services.job_service import JobInfo, JobService
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger("folio.ingest")
 
@@ -52,11 +55,13 @@ class IngestService:
         audit: AuditService,
         jobs: JobService,
         config: AppConfig,
+        settings: SettingsService | None = None,
     ):
         self._session_factory = session_factory
         self._audit = audit
         self._jobs = jobs
         self._config = config
+        self._settings = settings
 
     # -- public contract (specification 16.6) ----------------------------
     @authorize("import_documents")
@@ -307,9 +312,9 @@ class IngestService:
                 job_id, "record", strings.t("error_job_failed"), retryable=True
             )
 
-        self._jobs.record_event(SYSTEM_ACTOR, job_id, "record", "done", job_status="done")
+        self._jobs.record_event(SYSTEM_ACTOR, job_id, "record", "done")
         self._audit.record(actor, "change", "import_document", path.name)
-        return self._job_info(job_id)
+        return self._run_clean_and_read(job_id, document.id, actor)
 
     def _record_duplicate(
         self,
@@ -377,33 +382,38 @@ class IngestService:
             return self._fail(
                 job.id, "resume", strings.t("error_source_missing"), retryable=False
             )
-        if self._job_has_document(job.id):
-            with self._session_factory() as session:
+        document_id: int | None = None
+        doc_status: str | None = None
+        source_id = 0
+        sha256 = ""
+        stored_path = self._config.data_root / "missing"
+        with self._session_factory() as session:
+            link = (
+                session.query(JobDocument)
+                .filter(JobDocument.job_id == job.id)
+                .order_by(JobDocument.document_id)
+                .first()
+            )
+            if link is not None:
+                document_id = link.document_id
+                document = session.get(Document, document_id)
+                doc_status = document.status if document is not None else None
                 source = None
                 if job.source_file_id is not None:
                     source = session.get(SourceFile, job.source_file_id)
                 if source is None:
-                    link = (
-                        session.query(JobDocument)
-                        .filter(JobDocument.job_id == job.id)
+                    doc_range = (
+                        session.query(DocumentSourceRange)
+                        .filter(DocumentSourceRange.document_id == document_id)
                         .first()
                     )
-                    if link is not None:
-                        doc_range = (
-                            session.query(DocumentSourceRange)
-                            .filter(DocumentSourceRange.document_id == link.document_id)
-                            .first()
-                        )
-                        if doc_range is not None:
-                            source = session.get(SourceFile, doc_range.source_file_id)
+                    if doc_range is not None:
+                        source = session.get(SourceFile, doc_range.source_file_id)
                 if source is not None:
                     sha256 = source.sha256
                     stored_path = self._config.data_root / source.original_path
                     source_id = source.id
-                else:
-                    sha256 = ""
-                    stored_path = self._config.data_root / "missing"
-                    source_id = 0
+        if document_id is not None:
             if source_id == 0 or not receive.verify_original(stored_path, sha256):
                 return self._fail(
                     job.id, "resume", strings.t("error_copy_mismatch"), retryable=True
@@ -415,9 +425,466 @@ class IngestService:
                 db_job = session.get(IngestJob, job.id)
                 if db_job is not None:
                     db_job.source_file_id = source_id
+            if doc_status in ("RECEIVED", "HASHED", "ENHANCED"):
+                return self._run_clean_and_read(job.id, document_id, actor)
+            if doc_status == "READ" and not self._reading_complete(document_id):
+                return self._run_clean_and_read(job.id, document_id, actor)
             self._jobs.record_event(SYSTEM_ACTOR, job.id, "resume", "done", job_status="done")
             return self._job_info(job.id)
         return self._process_job(job.id, path, actor)
+
+    # -- clean and read stages (Phase 2) ---------------------------------
+    def _run_clean_and_read(
+        self, job_id: int, document_id: int, actor: ActorContext
+    ) -> JobInfo:
+        result = self._run_enhance(job_id, document_id)
+        if result is not None:
+            return result
+        result = self._run_read(job_id, document_id)
+        if result is not None:
+            return result
+        return self._job_info(job_id)
+
+    def _run_enhance(self, job_id: int, document_id: int) -> JobInfo | None:
+        self._jobs.set_stage(SYSTEM_ACTOR, job_id, "enhance")
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        try:
+            return self._enhance_work(job_id, document_id)
+        except FolioError as exc:
+            return self._fail(job_id, "enhance", exc.message, retryable=exc.retryable)
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Enhance failed for job %s: %s", job_id, exc)
+            return self._fail(
+                job_id, "enhance", strings.t("error_job_failed"), retryable=True
+            )
+
+    def _enhance_work(self, job_id: int, document_id: int) -> JobInfo | None:
+        with self._session_factory() as session:
+            doc_range = (
+                session.query(DocumentSourceRange)
+                .filter(DocumentSourceRange.document_id == document_id)
+                .order_by(DocumentSourceRange.id)
+                .first()
+            )
+            if doc_range is None:
+                raise FolioError(strings.t("error_job_failed"), retryable=True)
+            source = session.get(SourceFile, doc_range.source_file_id)
+            if source is None:
+                raise FolioError(strings.t("error_job_failed"), retryable=True)
+            pages = [
+                (page.id, page.page_no, page.source_page_no)
+                for page in session.query(Page)
+                .filter(Page.document_id == document_id)
+                .order_by(Page.page_no)
+                .all()
+            ]
+            source_sha = source.sha256
+            original_rel = source.original_path
+            source_id = source.id
+
+        stored_path = self._config.data_root / original_rel
+        kind = receive.file_kind(original_rel)
+        if kind is None or not receive.verify_original(stored_path, source_sha):
+            return self._fail(
+                job_id, "enhance", strings.t("error_copy_mismatch"), retryable=True
+            )
+
+        derivative_dir = self._config.derivatives_dir / source_sha
+        derivative_dir.mkdir(parents=True, exist_ok=True)
+        rendered: list[dict[str, object]] = []
+        for page_id, page_no, source_page_no in pages:
+            if self._is_cancelled(job_id):
+                return self._job_info(job_id)
+            render_target = derivative_dir / render.page_image_name(page_no, "original")
+            render_file = self._verified_document_file(document_id, page_id, "page_render")
+            if render_file is None:
+                render.render_page(stored_path, kind, source_page_no, render_target)
+                render_sha = receive.sha256_file(render_target)
+                render_file_id = self._upsert_document_file(
+                    document_id,
+                    page_id,
+                    "page_render",
+                    render_target,
+                    render_sha,
+                    parent_source_file_id=source_id,
+                )
+            else:
+                render_file_id, render_sha, _path = render_file
+
+            enhanced_target = derivative_dir / render.page_image_name(page_no, "enhanced")
+            enhanced_file = self._verified_document_file(
+                document_id, page_id, "page_enhanced"
+            )
+            if enhanced_file is None:
+                enhance.enhance_page(render_target, enhanced_target)
+                enhanced_sha = receive.sha256_file(enhanced_target)
+                self._upsert_document_file(
+                    document_id,
+                    page_id,
+                    "page_enhanced",
+                    enhanced_target,
+                    enhanced_sha,
+                    parent_document_file_id=render_file_id,
+                )
+            else:
+                enhanced_sha = enhanced_file[1]
+            rendered.append(
+                {
+                    "page_no": page_no,
+                    "render": render_target.relative_to(self._config.data_root).as_posix(),
+                    "render_sha256": render_sha,
+                    "enhanced": enhanced_target.relative_to(self._config.data_root).as_posix(),
+                    "enhanced_sha256": enhanced_sha,
+                }
+            )
+
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        now = utcnow()
+        with self._session_factory.begin() as session:
+            document = session.get(Document, document_id)
+            if document is not None and document.status in ("RECEIVED", "HASHED"):
+                document.status = "ENHANCED"
+            self._add_provenance(
+                session,
+                document_id,
+                "enhanced",
+                {
+                    "source_sha256": source_sha,
+                    "page_count": len(rendered),
+                    "method": "deskew, denoise, lighting correction, contrast boost",
+                    "derivatives": rendered,
+                },
+                now,
+            )
+        if not self._stage_done(job_id, "enhance"):
+            self._jobs.record_event(SYSTEM_ACTOR, job_id, "enhance", "done")
+        return None
+
+    def _run_read(self, job_id: int, document_id: int) -> JobInfo | None:
+        self._jobs.set_stage(SYSTEM_ACTOR, job_id, "read")
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        try:
+            return self._read_work(job_id, document_id)
+        except FolioError as exc:
+            return self._fail(job_id, "read", exc.message, retryable=exc.retryable)
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Read failed for job %s: %s", job_id, exc)
+            return self._fail(job_id, "read", strings.t("error_job_failed"), retryable=True)
+
+    def _read_work(self, job_id: int, document_id: int) -> JobInfo | None:
+        with self._session_factory() as session:
+            doc_range = (
+                session.query(DocumentSourceRange)
+                .filter(DocumentSourceRange.document_id == document_id)
+                .order_by(DocumentSourceRange.id)
+                .first()
+            )
+            if doc_range is None:
+                raise FolioError(strings.t("error_job_failed"), retryable=True)
+            source = session.get(SourceFile, doc_range.source_file_id)
+            if source is None:
+                raise FolioError(strings.t("error_job_failed"), retryable=True)
+            pages = [
+                (page.id, page.page_no)
+                for page in session.query(Page)
+                .filter(Page.document_id == document_id)
+                .order_by(Page.page_no)
+                .all()
+            ]
+            source_sha = source.sha256
+            source_id = source.id
+
+        language = "eng"
+        if self._settings is not None:
+            try:
+                language = self._settings.get(SYSTEM_ACTOR, "ocr_language") or "eng"
+            except FolioError:
+                language = "eng"
+
+        selections: list[dict[str, object]] = []
+        selected_images: list[Path] = []
+        for page_id, page_no in pages:
+            if self._is_cancelled(job_id):
+                return self._job_info(job_id)
+            render_file = self._verified_document_file(document_id, page_id, "page_render")
+            enhanced_file = self._verified_document_file(
+                document_id, page_id, "page_enhanced"
+            )
+            if render_file is None or enhanced_file is None:
+                return self._fail(
+                    job_id, "read", strings.t("error_render_failed"), retryable=True
+                )
+            results = self._ocr_results(page_id)
+            for variant, file_row in (
+                ("original", render_file),
+                ("enhanced", enhanced_file),
+            ):
+                if variant in results:
+                    continue
+                text, confidence = ocr.ocr_image(
+                    self._config.data_root / file_row[2], language
+                )
+                self._save_ocr_result(page_id, variant, text, confidence)
+                results[variant] = (text, confidence)
+            original_conf = results["original"][1]
+            enhanced_conf = results["enhanced"][1]
+            chosen = ocr.choose_variant(original_conf, enhanced_conf)
+            with self._session_factory.begin() as session:
+                page = session.get(Page, page_id)
+                if page is not None and page.selected_ocr != chosen:
+                    page.selected_ocr = chosen
+            chosen_path = self._config.data_root / (
+                render_file[2] if chosen == "original" else enhanced_file[2]
+            )
+            selected_images.append(chosen_path)
+            selections.append(
+                {
+                    "page_no": page_no,
+                    "selected_ocr": chosen,
+                    "original_confidence": original_conf,
+                    "enhanced_confidence": enhanced_conf,
+                    "selected_file": chosen_path.relative_to(
+                        self._config.data_root
+                    ).as_posix(),
+                }
+            )
+
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+
+        if not selected_images:
+            return self._fail(
+                job_id, "read", strings.t("error_job_failed"), retryable=True
+            )
+        searchable_rel = (
+            self._config.derivatives_dir / source_sha / "searchable.pdf"
+        )
+        searchable_file = self._verified_document_file(
+            document_id, None, "searchable_pdf"
+        )
+        if searchable_file is None:
+            ocr.make_searchable_pdf(selected_images, language, searchable_rel)
+            searchable_sha = receive.sha256_file(searchable_rel)
+            searchable_file_id = self._upsert_document_file(
+                document_id,
+                None,
+                "searchable_pdf",
+                searchable_rel,
+                searchable_sha,
+                parent_source_file_id=source_id,
+            )
+        else:
+            searchable_file_id, searchable_sha, _path = searchable_file
+        searchable_rel_path = searchable_rel.relative_to(
+            self._config.data_root
+        ).as_posix()
+
+        if self._is_cancelled(job_id):
+            return self._job_info(job_id)
+        now = utcnow()
+        with self._session_factory.begin() as session:
+            document = session.get(Document, document_id)
+            if document is not None:
+                document.status = "READ"
+            self._add_provenance(
+                session,
+                document_id,
+                "read",
+                {
+                    "source_sha256": source_sha,
+                    "ocr_language": language,
+                    "selection": "higher mean word confidence",
+                    "pages": selections,
+                    "searchable_pdf": searchable_rel_path,
+                    "searchable_pdf_sha256": searchable_sha,
+                    "searchable_pdf_document_file_id": searchable_file_id,
+                    "page_inputs": [
+                        {
+                            "page_no": item["page_no"],
+                            "selected_ocr": item["selected_ocr"],
+                            "file": item["selected_file"],
+                        }
+                        for item in selections
+                    ],
+                },
+                now,
+            )
+        if not self._stage_done(job_id, "read"):
+            self._jobs.record_event(
+                SYSTEM_ACTOR, job_id, "read", "done", job_status="done"
+            )
+        else:
+            with self._session_factory.begin() as session:
+                job = session.get(IngestJob, job_id)
+                if job is not None and job.status not in ("cancelled", "done"):
+                    job.status = "done"
+        return None
+
+    def _stage_done(self, job_id: int, stage: str) -> bool:
+        with self._session_factory() as session:
+            return (
+                session.query(JobEvent.id)
+                .filter(JobEvent.job_id == job_id)
+                .filter(JobEvent.stage == stage)
+                .filter(JobEvent.outcome == "done")
+                .first()
+                is not None
+            )
+
+    def _add_provenance(
+        self, session: Session, document_id: int, stage: str, detail: dict, when: str
+    ) -> None:
+        exists = (
+            session.query(ProvenanceLog.id)
+            .filter(ProvenanceLog.document_id == document_id)
+            .filter(ProvenanceLog.stage == stage)
+            .first()
+        )
+        if exists is not None:
+            return
+        session.add(
+            ProvenanceLog(
+                document_id=document_id,
+                stage=stage,
+                detail_json=json.dumps(detail, sort_keys=True),
+                at=when,
+            )
+        )
+
+    def _verified_document_file(
+        self, document_id: int, page_id: int | None, role: str
+    ) -> tuple[int, str, str] | None:
+        with self._session_factory() as session:
+            query = session.query(DocumentFile).filter(
+                DocumentFile.document_id == document_id,
+                DocumentFile.file_role == role,
+            )
+            if page_id is None:
+                query = query.filter(DocumentFile.page_id.is_(None))
+            else:
+                query = query.filter(DocumentFile.page_id == page_id)
+            row = query.order_by(DocumentFile.id).first()
+            if row is None:
+                return None
+            info = (row.id, row.sha256, row.file_path)
+        if not receive.verify_original(self._config.data_root / info[2], info[1]):
+            return None
+        return info
+
+    def _upsert_document_file(
+        self,
+        document_id: int,
+        page_id: int | None,
+        role: str,
+        path: Path,
+        sha256: str,
+        *,
+        parent_source_file_id: int | None = None,
+        parent_document_file_id: int | None = None,
+    ) -> int:
+        relative = path.relative_to(self._config.data_root).as_posix()
+        with self._session_factory.begin() as session:
+            query = session.query(DocumentFile).filter(
+                DocumentFile.document_id == document_id,
+                DocumentFile.file_role == role,
+            )
+            if page_id is None:
+                query = query.filter(DocumentFile.page_id.is_(None))
+            else:
+                query = query.filter(DocumentFile.page_id == page_id)
+            row = query.order_by(DocumentFile.id).first()
+            if row is not None:
+                row.file_path = relative
+                row.sha256 = sha256
+                if parent_source_file_id is not None:
+                    row.parent_source_file_id = parent_source_file_id
+                if parent_document_file_id is not None:
+                    row.parent_document_file_id = parent_document_file_id
+                return row.id
+            row = DocumentFile(
+                document_id=document_id,
+                page_id=page_id,
+                file_role=role,
+                file_path=relative,
+                sha256=sha256,
+                parent_source_file_id=parent_source_file_id,
+                parent_document_file_id=parent_document_file_id,
+                created_at=utcnow(),
+            )
+            session.add(row)
+            session.flush()
+            return row.id
+
+    def _ocr_results(self, page_id: int) -> dict[str, tuple[str, float | None]]:
+        with self._session_factory() as session:
+            rows = (
+                session.query(PageOcrResult)
+                .filter(PageOcrResult.page_id == page_id)
+                .all()
+            )
+            return {row.variant: (row.text, row.confidence) for row in rows}
+
+    def _save_ocr_result(
+        self, page_id: int, variant: str, text: str, confidence: float | None
+    ) -> None:
+        with self._session_factory.begin() as session:
+            row = (
+                session.query(PageOcrResult)
+                .filter(PageOcrResult.page_id == page_id)
+                .filter(PageOcrResult.variant == variant)
+                .first()
+            )
+            if row is None:
+                session.add(
+                    PageOcrResult(
+                        page_id=page_id,
+                        variant=variant,
+                        text=text,
+                        confidence=confidence,
+                    )
+                )
+            else:
+                row.text = text
+                row.confidence = confidence
+
+    def _reading_complete(self, document_id: int) -> bool:
+        with self._session_factory() as session:
+            document = session.get(Document, document_id)
+            if document is None or document.status != "READ":
+                return False
+            pages = (
+                session.query(Page)
+                .filter(Page.document_id == document_id)
+                .order_by(Page.page_no)
+                .all()
+            )
+            page_ids = [page.id for page in pages]
+            page_info = [(page.id, page.selected_ocr) for page in pages]
+            results = (
+                session.query(PageOcrResult)
+                .filter(PageOcrResult.page_id.in_(page_ids))
+                .all()
+                if page_ids
+                else []
+            )
+            seen: dict[int, set[str]] = {}
+            for row in results:
+                seen.setdefault(row.page_id, set()).add(row.variant)
+        if not page_info:
+            return False
+        for page_id, selected in page_info:
+            if selected not in ("original", "enhanced"):
+                return False
+            if seen.get(page_id, set()) != {"original", "enhanced"}:
+                return False
+            if self._verified_document_file(document_id, page_id, "page_render") is None:
+                return False
+            if self._verified_document_file(document_id, page_id, "page_enhanced") is None:
+                return False
+        return self._verified_document_file(document_id, None, "searchable_pdf") is not None
 
     # -- read helpers -----------------------------------------------------
     def _job_has_document(self, job_id: int) -> bool:
@@ -474,6 +941,10 @@ class IngestService:
                         duplicate_of = self._first_duplicate_source_document(session, document_id)
                     if duplicate_of is not None:
                         message = strings.t("duplicate_message", document_id=duplicate_of)
+            if message is None and job.status == "done" and document_id is not None:
+                document = session.get(Document, document_id)
+                if document is not None and document.status == "READ":
+                    message = strings.t("read_done_message")
             if message is None and job.status == "failed":
                 failed = (
                     session.query(JobEvent)
