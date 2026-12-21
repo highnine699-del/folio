@@ -46,6 +46,17 @@ class User(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
 
 
+class Template(Base):
+    __tablename__ = "templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    file_path: Mapped[str] = mapped_column(Text, nullable=False)
+    fields_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+
+
 class SourceFile(Base):
     __tablename__ = "source_files"
 

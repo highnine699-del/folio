@@ -433,3 +433,33 @@ and any new dependency.
 
 ## Later phases
 (none yet)
+
+### D-039 Letter service and templates (Phase 5)
+- `app/letters/template_store.py` copies a Word template into `templates/`
+  under the data root, detects placeholders with
+  `DocxTemplate.get_undeclared_template_variables()` and stores them as
+  `fields_json` (one field per placeholder, default type `text`, label made
+  from the placeholder name). A template with no placeholders is refused.
+- `app/letters/filler.py` checks and formats field values: dates are parsed
+  from ISO, day-first numeric (12/03/2026) and month-name forms and written
+  as `12 March 2026`; numbers may contain commas or spaces. Values are
+  rendered with `autoescape=True` so `&`, `<` and `>` show exactly as typed.
+- `LetterService` (`app/services/letter_service.py`) implements
+  `register_template`, `list_templates`, `get_fields`, `save_fields` and
+  `generate`. `register_template` and `save_fields` are supervisor only;
+  `generate` and reading fields are allowed for operators and the system
+  actor. Registering and editing a template write `admin` audit rows
+  (`register_letter_template`, `update_letter_template`); generating a letter
+  writes one `read` audit row `generate_letter` with the output path.
+- Word output is always written under `letters/<name>_<stamp>.docx`, with
+  `_2`, `_3` on name clashes, never overwriting. PDF output uses
+  `docx2pdf` first (Microsoft Word) and LibreOffice headless second; when
+  neither is available the Word file is still offered and the user is told
+  plainly (`error_letter_pdf_unavailable`).
+- `PLACEHOLDER_TITLES` now holds only `ask`; the home Letters and Forms
+  button opens `LettersScreen` (`app/ui/screens/letters.py`), which has a
+  template list, an add-template dialog (supervisor only), a form built from
+  the fields, a Word/PDF generate button, and a field editor (supervisor
+  only).
+- The `templates` table is created by migration `0002_templates`. The
+  `letters/` output folder is created on demand.

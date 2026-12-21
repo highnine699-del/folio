@@ -308,3 +308,27 @@ option that fits the specification.
 - Rebuilding the index is not in the UI in Phase 4; it is a supervisor
   command. No new permission rows were needed: `search_documents` and
   `rebuild_search_index` already exist in the 16.6 matrix.
+
+### A-039 Letter fields and output
+- `register_template` takes an optional `kind` argument (letter, memo or
+  report) defaulting to `letter`, because the specification's signature
+  does not pass a kind yet. The UI does not choose a kind in Phase 5.
+- Field types are text, number and date only, as the specification asks.
+  The supervisor picks the type and label for each placeholder; the
+  placeholder names themselves cannot be renamed, because they are the keys
+  the Word template expects.
+- A template with no placeholders is refused at registration, with a plain
+  message telling the user to add `{{ name }}` markers in Word.
+- Dates are written into the letter as `12 March 2026`. Accepted input
+  formats are ISO (2026-03-12), day-first numeric (12/03/2026,
+  12-03-2026, 12.03.2026) and month-name forms (12 March 2026, 12 Mar
+  2026, March 12, 2026).
+- Generated letters are written to `<data root>/letters/`. The
+  specification lists only `templates/` as a subfolder; `letters/` is added
+  so generated files do not sit in the templates folder.
+- PDF conversion is best-effort and never blocks the Word file. If neither
+  Microsoft Word nor LibreOffice headless is present, the user gets the Word
+  file and the plain message `error_letter_pdf_unavailable`.
+- `get_fields` uses the `generate_letters` permission, because operators
+  need it to fill in a form. `save_fields` uses
+  `register_letter_template` (supervisor only), as the matrix says.

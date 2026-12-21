@@ -87,6 +87,7 @@ app/
       review.py        Review Studio: suggestions, OCR choice, approve/reject
       find.py          Find a Document: query, filters, result previews
       viewer.py        document viewer: page image, text, history, folder
+      letters.py       Letters and Forms: templates, field editor, generate
       placeholders.py  "not ready yet" screens with Back to Home
       first_run.py     two-step first-run setup wizard
 tests/
@@ -241,6 +242,24 @@ After the `record` stage, the same job runs two more stages:
    refills it from all archived documents; it writes a `change` audit row
    `rebuild_search_index`. `folio rebuild-index --user NAME` signs the
    supervisor in with a PIN from `getpass` and runs it.
+
+## Letters and forms flow (Phase 5)
+
+1. A supervisor registers a Word template (`.docx` with Jinja placeholders) on
+   `LettersScreen` (`app/ui/screens/letters.py`). `LetterService.register_template`
+   (`app/services/letter_service.py`) copies it into `templates/`, detects the
+   placeholders with `DocxTemplate.get_undeclared_template_variables()` and
+   stores one field per placeholder in `templates.fields_json`.
+2. The supervisor edits each field's type (text, number or date) and label in
+   the field editor (`LettersScreen` field editor page). `save_fields`
+   validates that the fields match the placeholders exactly.
+3. Any signed-in user opens a template, fills the generated form, and chooses
+   Make Letter. `LetterService.generate` checks every value, formats dates as
+   `12 March 2026`, renders the Word file under `letters/` with
+   `autoescape=True`, and tries `docx2pdf` then LibreOffice headless for a
+   PDF. When neither is available it offers the Word file and the plain
+   `error_letter_pdf_unavailable` message.
+4. Generating a letter writes one `read` audit row `generate_letter`.
 
 ## Error handling
 

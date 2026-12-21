@@ -35,6 +35,7 @@ SUBFOLDERS = (
     "archive",
     "incoming",
     "templates",
+    "letters",
     "logs",
     "db",
     "settings",
@@ -78,6 +79,10 @@ class AppConfig:
     @property
     def templates_dir(self) -> Path:
         return self.data_root / "templates"
+
+    @property
+    def letters_dir(self) -> Path:
+        return self.data_root / "letters"
 
     @property
     def logs_dir(self) -> Path:

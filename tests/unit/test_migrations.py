@@ -27,7 +27,6 @@ FOUNDATIONAL_TABLES = {
 }
 
 LATER_PHASE_TABLES = {
-    "templates",
     "connectors",
     "automation_events",
     "automations",
@@ -108,6 +107,31 @@ def test_foreign_keys_are_enforced(db):
                 "VALUES (999, 999, 1, 2)"
             )
         )
+
+
+def test_templates_table_holds_phase_5_rows(db):
+    import json
+
+    fields = json.dumps([{"name": "name", "type": "text", "label": "Name"}])
+    with db.engine.begin() as conn:
+        conn.execute(
+            __import__("sqlalchemy").text(
+                "INSERT INTO templates (name, kind, file_path, fields_json, created_at) "
+                "VALUES (:name, :kind, :path, :fields, :created)"
+            ),
+            {
+                "name": "Offer letter",
+                "kind": "letter",
+                "path": "templates/offer_abc.docx",
+                "fields": fields,
+                "created": "2026-12-21T00:00:00+00:00",
+            },
+        )
+    with db.engine.connect() as conn:
+        count = conn.execute(
+            __import__("sqlalchemy").text("SELECT COUNT(*) FROM templates")
+        ).scalar_one()
+    assert count == 1
 
 
 def test_source_file_hash_is_unique(db):

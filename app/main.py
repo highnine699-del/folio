@@ -15,6 +15,7 @@ from app.services.archive_service import ArchiveService
 from app.services.audit_service import AuditService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
+from app.services.letter_service import LetterService
 from app.services.reading_service import ReadingService
 from app.services.review_service import ReviewService
 from app.services.search_service import SearchService
@@ -42,6 +43,7 @@ class AppContext:
     archive: ArchiveService
     review: ReviewService
     search: SearchService
+    letters: LetterService
     runner: JobRunner
     tasks: BackgroundTasks
     theme: ThemeManager
@@ -71,6 +73,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     archive = ArchiveService(factory, config, settings)
     review = ReviewService(factory, config, settings, audit, archive)
     search = SearchService(factory, config, settings, audit)
+    letters = LetterService(factory, config, audit)
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -86,6 +89,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         archive=archive,
         review=review,
         search=search,
+        letters=letters,
         runner=runner,
         tasks=tasks,
         theme=theme,
@@ -110,6 +114,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         reading=context.reading,
         review=context.review,
         search=context.search,
+        letters=context.letters,
     )
     windows.append(main_window)
     main_window.show()

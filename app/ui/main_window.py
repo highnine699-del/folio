@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
 from app.ui.screens.find import FindScreen
 from app.ui.screens.home import HomeScreen
+from app.ui.screens.letters import LettersScreen
 from app.ui.screens.placeholders import PlaceholderScreen
 from app.ui.screens.reading import ReadingScreen
 from app.ui.screens.review import ReviewScreen
@@ -17,7 +18,6 @@ from app.ui.screens.viewer import DocumentViewerScreen
 from app.ui.strings import t
 
 PLACEHOLDER_TITLES: dict[str, str] = {
-    "letters": "placeholder_letters_title",
     "ask": "placeholder_ask_title",
 }
 
@@ -35,6 +35,7 @@ class MainWindow(QMainWindow):
         reading: Any = None,
         review: Any = None,
         search: Any = None,
+        letters: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -42,6 +43,7 @@ class MainWindow(QMainWindow):
         self._reading_service = reading
         self._review_service = review
         self._search_service = search
+        self._letters_service = letters
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -71,6 +73,10 @@ class MainWindow(QMainWindow):
         self.find.open_document.connect(self.open_viewer)
         self.stack.addWidget(self.find)
 
+        self.letters = LettersScreen(letters=letters, actor=actor)
+        self.letters.back_requested.connect(self.go_home)
+        self.stack.addWidget(self.letters)
+
         self.placeholders: dict[str, PlaceholderScreen] = {}
         for key, title_key in PLACEHOLDER_TITLES.items():
             screen = PlaceholderScreen(title_key)
@@ -87,6 +93,10 @@ class MainWindow(QMainWindow):
         if key == "find":
             self.stack.setCurrentWidget(self.find)
             self.find.refresh()
+            return
+        if key == "letters":
+            self.stack.setCurrentWidget(self.letters)
+            self.letters.refresh()
             return
         screen = self.placeholders.get(key)
         if screen is None:
