@@ -18,6 +18,10 @@ TRIGGER_TYPES = (
     "new_form_response",
 )
 
+# Triggers that need a capability Folio does not have yet.
+UNAVAILABLE_TRIGGERS: frozenset[str] = frozenset({"new_form_response"})
+AVAILABLE_TRIGGER_TYPES = tuple(t for t in TRIGGER_TYPES if t not in UNAVAILABLE_TRIGGERS)
+
 
 class TriggerSpec(BaseModel):
     model_config = ConfigDict(extra="allow")

@@ -32,11 +32,6 @@ TEMPLATES: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"trigger": "schedule", "interval_minutes": 180, "action": "save_attachments"},
     ),
     (
-        "automations_template_forms",
-        "generate_letter",
-        {"trigger": "new_form_response", "action": "generate_letter"},
-    ),
-    (
         "automations_template_weekly",
         "notify",
         {"trigger": "schedule", "interval_minutes": 10080, "action": "notify"},
@@ -67,9 +62,6 @@ class NewAutomationWizard(QDialog):
         self.trigger_combo.addItem(t("automations_trigger_new_file"), "new_file")
         self.trigger_combo.addItem(
             t("automations_trigger_new_email_attachment"), "new_email_attachment"
-        )
-        self.trigger_combo.addItem(
-            t("automations_trigger_new_form_response"), "new_form_response"
         )
         layout.addWidget(self.trigger_combo)
 

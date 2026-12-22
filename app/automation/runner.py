@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.automation.actions import ActionContext, get_action, has_action
-from app.automation.schema import TRIGGER_TYPES
+from app.automation.schema import AVAILABLE_TRIGGER_TYPES, TRIGGER_TYPES, UNAVAILABLE_TRIGGERS
 from app.db.models import Automation, AutomationEvent, AutomationRun, utcnow
 from app.errors import FolioError, NotFoundError
 from app.services.audit_service import AuditService
@@ -89,8 +89,8 @@ class AutomationRunner:
 
     # -- trigger types --------------------------------------------------
     def trigger_types(self) -> tuple[str, ...]:
-        """Return every trigger type the runner accepts."""
-        return TRIGGER_TYPES
+        """Return every trigger type the runner can run today."""
+        return AVAILABLE_TRIGGER_TYPES
 
     def _row_trigger_type(self, row: Automation) -> str:
         raw = _load_json(row.trigger_json, None)
@@ -98,7 +98,7 @@ class AutomationRunner:
             return str(raw["type"])
         if isinstance(raw, str) and raw:
             return raw
-        return str(row.trigger or row.trigger_type or "schedule")
+        return "schedule"
 
     def dispatch_trigger(
         self,
@@ -113,12 +113,16 @@ class AutomationRunner:
         """Run every enabled automation that listens for this trigger type."""
         if trigger_type not in TRIGGER_TYPES:
             raise FolioError(strings.t("error_automation_trigger_unknown", trigger=trigger_type))
+        if trigger_type in UNAVAILABLE_TRIGGERS:
+            raise FolioError(
+                strings.t("error_automation_trigger_unavailable", trigger=trigger_type)
+            )
         with self._session_factory() as session:
             rows = session.query(Automation).order_by(Automation.id).all()
             matches = [
                 row.id
                 for row in rows
-                if bool(row.enabled if row.enabled is not None else row.is_enabled)
+                if bool(row.enabled)
                 and self._row_trigger_type(row) == trigger_type
             ]
         results: list[RunResult] = []
@@ -151,13 +155,6 @@ class AutomationRunner:
                         external_event_id=external_event_id,
                         first_seen_at=now,
                         processed_at=None,
-                        event_type="automation_event",
-                        type="automation_event",
-                        kind=connector,
-                        detail=None,
-                        message=None,
-                        at=now,
-                        created_at=now,
                     )
                 )
         except IntegrityError:
@@ -187,33 +184,23 @@ class AutomationRunner:
 
     # -- workflow extraction -------------------------------------------
     def _workflow_from_row(self, row: Automation) -> dict[str, Any]:
-        actions_raw = _load_json(row.actions_json, None)
-        if actions_raw is None:
-            actions_raw = _load_json(row.config_json, None)
+        actions_raw = _load_json(row.actions_json, [])
         if isinstance(actions_raw, dict):
             actions = actions_raw.get("actions", [])
         elif isinstance(actions_raw, list):
             actions = actions_raw
         else:
             actions = []
-        if not actions and (row.action or row.action_type):
-            actions = [
-                {
-                    "type": row.action or row.action_type,
-                    "params": _load_json(row.action_config, {}) or {},
-                }
-            ]
-        trigger = row.trigger or row.trigger_type or "schedule"
-        workflow = {
-            "name": row.name or row.title or "Automation",
-            "trigger": trigger,
-            "actions": actions,
-        }
+        trigger: Any = "schedule"
         if row.trigger_json:
             trigger_data = _load_json(row.trigger_json, None)
             if isinstance(trigger_data, (dict, str)):
-                workflow["trigger"] = trigger_data
-        return workflow
+                trigger = trigger_data
+        return {
+            "name": row.name or "Automation",
+            "trigger": trigger,
+            "actions": actions,
+        }
 
     def _normalise_actions(self, workflow: dict[str, Any]) -> list[dict[str, Any]]:
         actions = workflow.get("actions") or []
@@ -282,11 +269,9 @@ class AutomationRunner:
                 run = AutomationRun(
                     automation_id=automation_id,
                     status="running",
-                    trigger_source=trigger_source,
                     started_at=started,
-                    message=None,
-                    document_id=document_id,
-                    created_at=started,
+                    finished_at=None,
+                    log=None,
                 )
                 session.add(run)
                 session.flush()
@@ -341,18 +326,23 @@ class AutomationRunner:
             )
             if error_message and failed_action is None:
                 message = error_message
+            log_entry = {
+                "trigger_source": trigger_source,
+                "document_id": document_id,
+                "message": message,
+                "error": error_message,
+                "failed_action": failed_action,
+                "details": details,
+            }
             with self._session_factory.begin() as session:
                 run = session.get(AutomationRun, run_id)
                 if run is not None:
                     run.status = status
                     run.finished_at = finished
-                    run.message = message
-                    run.error = error_message
-                    run.detail_json = json.dumps(details, default=str)
+                    run.log = json.dumps(log_entry, default=str)
                 auto = session.get(Automation, automation_id)
                 if auto is not None:
                     auto.last_run_at = finished
-                    auto.updated_at = finished
             if event_key is not None:
                 self.mark_event_processed(connector, str(event_key))
             if self._audit is not None:

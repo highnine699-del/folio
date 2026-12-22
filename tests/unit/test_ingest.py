@@ -319,6 +319,23 @@ def test_copy_and_hash_detects_a_mismatched_copy(tmp_path, monkeypatch):
     assert not temp.exists()
 
 
+def test_stored_original_is_read_only_and_source_file_is_unchanged(context, actor, tmp_path):
+    pdf = make_pdf(tmp_path / "letter.pdf", pages=1)
+    before = pdf.read_bytes()
+    before_mode = stat.S_IMODE(pdf.stat().st_mode)
+
+    job = context.ingest.import_file(actor, str(pdf))
+
+    assert job.status == "done"
+    with context.db.session() as session:
+        source = session.get(SourceFile, job.source_file_id)
+        stored = context.config.data_root / source.original_path
+    assert stat.S_IMODE(stored.stat().st_mode) & 0o222 == 0
+    assert stored.read_bytes() == before
+    assert pdf.read_bytes() == before
+    assert stat.S_IMODE(pdf.stat().st_mode) == before_mode
+
+
 def test_verify_source_file_detects_a_changed_original(context, actor, tmp_path):
     pdf = make_pdf(tmp_path / "letter.pdf", pages=1)
     job = context.ingest.import_file(actor, str(pdf))

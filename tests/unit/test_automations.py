@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from apscheduler.schedulers.background import BackgroundScheduler
+from file_factory import make_pdf
 from pydantic import ValidationError as PydanticValidationError
 from PySide6.QtCore import Qt
 
@@ -171,16 +174,15 @@ def test_same_event_key_is_processed_once(context, actor):
     assert len(context.automations.list_runs(actor, info.id)) == 1
 
 
-def test_runner_supports_all_trigger_types_and_dispatches_events(context, actor):
+def test_runner_supports_available_trigger_types_and_dispatches_events(context, actor):
     runner = context.automation_runner
     assert set(runner.trigger_types()) == {
         "schedule",
         "new_file",
         "new_email_attachment",
-        "new_form_response",
     }
     created = {}
-    for trigger_type in ("new_file", "new_email_attachment", "new_form_response"):
+    for trigger_type in ("new_file", "new_email_attachment"):
         created[trigger_type] = context.automations.create_automation(
             actor,
             _definition(
@@ -201,6 +203,25 @@ def test_runner_supports_all_trigger_types_and_dispatches_events(context, actor)
         )
         assert [r.status for r in again] == ["skipped"]
         assert len(context.automations.list_runs(actor, automation_id)) == 1
+
+    # new_form_response is marked unavailable until the Forms capability exists.
+    with pytest.raises(FolioError) as exc:
+        context.automations.create_automation(
+            actor,
+            _definition(
+                name="On form",
+                trigger={"type": "new_form_response"},
+                action="notify",
+            ),
+        )
+    assert exc.value.message == t(
+        "error_automation_trigger_unavailable", trigger="new_form_response"
+    )
+    with pytest.raises(FolioError) as exc2:
+        runner.dispatch_trigger("new_form_response", actor=actor, event_key="form:1")
+    assert exc2.value.message == t(
+        "error_automation_trigger_unavailable", trigger="new_form_response"
+    )
 
 
 def test_event_trigger_automations_are_loaded_without_timer_jobs(context, actor):
@@ -225,11 +246,80 @@ def test_scheduler_dispatches_event_triggers(context, actor):
 
 
 @pytest.mark.parametrize("action", ["add_label", "create_draft"])
-def test_label_and_draft_actions_raise_phase8_message(context, actor, action):
-    info = context.automations.create_automation(actor, _definition(action=action))
-    result = context.automations.run_automation(actor, info.id)
-    assert result.status == "failed"
-    assert result.error == t("error_automation_phase8_only", action=action)
+def test_label_and_draft_actions_are_rejected_at_creation(context, actor, action):
+    with pytest.raises(FolioError) as exc:
+        context.automations.create_automation(actor, _definition(action=action))
+    assert exc.value.message == t("error_automation_phase8_only", action=action)
+    assert context.automations.list_automations(actor) == []
+
+
+def test_real_apscheduler_job_fires_once(context, actor):
+    fired = threading.Event()
+
+    def mark(ctx, params):
+        fired.set()
+        return {"ok": True}
+
+    register_action("test_mark", mark)
+    info = context.automations.create_automation(
+        actor,
+        {
+            "name": "Timer",
+            "trigger": {"type": "schedule", "interval_seconds": 1},
+            "actions": [{"type": "test_mark", "params": {}}],
+            "enabled": True,
+        },
+    )
+    real = BackgroundScheduler()
+    scheduler = AutomationScheduler(
+        context.db.session_factory, context.automation_runner, scheduler=real
+    )
+    try:
+        scheduler.start()
+        assert fired.wait(timeout=5)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            runs = context.automations.list_runs(actor, info.id)
+            if runs and runs[0].status == "success":
+                break
+            time.sleep(0.01)
+    finally:
+        scheduler.shutdown()
+    runs = context.automations.list_runs(actor, info.id)
+    assert len(runs) == 1
+    assert runs[0].status == "success"
+
+
+def test_watcher_dispatches_new_file_trigger(context, actor, tmp_path):
+    from app.workers.watcher import IncomingWatcher
+
+    incoming = tmp_path / "watch"
+    incoming.mkdir()
+    make_pdf(incoming / "new.pdf", pages=1)
+    seen = threading.Event()
+    calls: list[tuple] = []
+
+    class FakeDispatcher:
+        def dispatch_trigger(self, trigger_type, **kwargs):
+            calls.append((trigger_type, kwargs))
+            seen.set()
+            return []
+
+    watcher = IncomingWatcher(
+        incoming,
+        context.ingest,
+        settle_seconds=0,
+        poll_interval=0.02,
+        dispatcher=FakeDispatcher(),
+    )
+    try:
+        watcher.start()
+        assert seen.wait(timeout=10)
+    finally:
+        watcher.stop()
+    assert calls and calls[0][0] == "new_file"
+    assert calls[0][1]["connector"] == "folder"
+    assert calls[0][1]["event_key"].startswith("file:")
 
 
 def test_automations_screen_is_wired_into_main_window(qtbot, context, actor, qapp):

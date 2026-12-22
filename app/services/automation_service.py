@@ -15,10 +15,11 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
+from app.automation.actions import UNAVAILABLE_ACTIONS
 from app.automation.runner import AutomationRunner
-from app.automation.schema import WorkflowDefinition, parse_workflow
+from app.automation.schema import UNAVAILABLE_TRIGGERS, WorkflowDefinition, parse_workflow
 from app.db.models import Automation, AutomationEvent, AutomationRun, utcnow
-from app.errors import NotFoundError
+from app.errors import NotFoundError, ValidationError
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 
@@ -145,67 +146,74 @@ class AutomationService:
         except Exception:  # noqa: BLE001
             return
 
+    @staticmethod
+    def _load_json(value: Any, default: Any) -> Any:
+        if value is None or value == "":
+            return default
+        if isinstance(value, (list, dict)):
+            return value
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return default
+
     def _row_to_automation(self, row: Automation) -> AutomationInfo:
-        enabled = getattr(row, "enabled", None)
-        if enabled is None:
-            enabled = getattr(row, "is_enabled", None)
-        if enabled is None:
-            enabled = getattr(row, "active", None)
-        if enabled is None:
-            enabled = getattr(row, "is_active", None)
-        if enabled is None:
-            enabled = 1
-        active = getattr(row, "active", None)
-        if active is None:
-            active = getattr(row, "is_active", None)
-        if active is None:
-            active = enabled
+        trigger = self._load_json(row.trigger_json, {})
+        trigger_type = trigger.get("type") if isinstance(trigger, dict) else None
+        actions = self._load_json(row.actions_json, [])
+        first_action = None
+        if isinstance(actions, list) and actions and isinstance(actions[0], dict):
+            first_action = actions[0].get("type")
+        enabled = bool(row.enabled)
         return AutomationInfo(
             id=row.id,
-            name=getattr(row, "name", None) or getattr(row, "title", None),
-            title=getattr(row, "title", None),
-            kind=getattr(row, "kind", None) or getattr(row, "type", None),
-            type=getattr(row, "type", None),
-            trigger=getattr(row, "trigger", None) or getattr(row, "trigger_type", None),
-            trigger_type=getattr(row, "trigger_type", None),
-            event=getattr(row, "event", None) or getattr(row, "event_type", None),
-            event_type=getattr(row, "event_type", None),
-            action=getattr(row, "action", None) or getattr(row, "action_type", None),
-            action_type=getattr(row, "action_type", None),
-            status=getattr(row, "status", None),
-            enabled=bool(enabled),
-            active=bool(active),
-            created_at=getattr(row, "created_at", None),
-            updated_at=getattr(row, "updated_at", None),
+            name=row.name,
+            title=row.name,
+            kind=trigger_type,
+            type=trigger_type,
+            trigger=trigger_type,
+            trigger_type=trigger_type,
+            event=trigger_type,
+            event_type=trigger_type,
+            action=first_action,
+            action_type=first_action,
+            status="active" if enabled else "paused",
+            enabled=enabled,
+            active=enabled,
+            created_at=row.created_at,
+            updated_at=None,
         )
 
     def _row_to_run(self, row: AutomationRun) -> AutomationRunInfo:
+        log = self._load_json(row.log, {})
+        if not isinstance(log, dict):
+            log = {}
         return AutomationRunInfo(
             id=row.id,
-            automation_id=getattr(row, "automation_id", None),
-            status=getattr(row, "status", None),
-            trigger_source=getattr(row, "trigger_source", None),
-            started_at=getattr(row, "started_at", None),
-            finished_at=getattr(row, "finished_at", None),
-            run_at=getattr(row, "run_at", None),
-            message=getattr(row, "message", None),
-            error=getattr(row, "error", None),
-            document_id=getattr(row, "document_id", None),
-            created_at=getattr(row, "created_at", None),
+            automation_id=row.automation_id,
+            status=row.status,
+            trigger_source=log.get("trigger_source"),
+            started_at=row.started_at,
+            finished_at=row.finished_at,
+            run_at=row.started_at,
+            message=log.get("message"),
+            error=log.get("error"),
+            document_id=log.get("document_id"),
+            created_at=row.started_at,
         )
 
     def _row_to_event(self, row: AutomationEvent) -> AutomationEventInfo:
         return AutomationEventInfo(
             id=row.id,
-            automation_id=getattr(row, "automation_id", None),
-            run_id=getattr(row, "run_id", None),
-            event_type=getattr(row, "event_type", None) or getattr(row, "type", None),
-            type=getattr(row, "type", None),
-            kind=getattr(row, "kind", None),
-            detail=getattr(row, "detail", None),
-            message=getattr(row, "message", None),
-            at=getattr(row, "at", None),
-            created_at=getattr(row, "created_at", None),
+            automation_id=None,
+            run_id=None,
+            event_type=None,
+            type=None,
+            kind=row.connector,
+            detail=row.external_event_id,
+            message=None,
+            at=row.first_seen_at,
+            created_at=row.first_seen_at,
         )
 
     def _get_automation_id(self, value: Any) -> int:
@@ -258,6 +266,18 @@ class AutomationService:
         return self.get_automation(actor, automation_id, *args, **kwargs)
 
     # -- create -----------------------------------------------------------
+    def _reject_unavailable(self, workflow: WorkflowDefinition) -> None:
+        trigger_type = workflow.trigger.type
+        if trigger_type in UNAVAILABLE_TRIGGERS:
+            raise ValidationError(
+                strings.t("error_automation_trigger_unavailable", trigger=trigger_type)
+            )
+        for action in workflow.actions:
+            if action.type in UNAVAILABLE_ACTIONS:
+                raise ValidationError(
+                    strings.t("error_automation_phase8_only", action=action.type)
+                )
+
     @authorize("manage_automations")
     def create_automation(self, actor: ActorContext, *args: Any, **kwargs: Any) -> AutomationInfo:
         definition = kwargs.get("definition") or kwargs.get("workflow")
@@ -266,87 +286,45 @@ class AutomationService:
                 if hasattr(candidate, "model_dump") or isinstance(candidate, dict):
                     definition = candidate
                     break
-        workflow: WorkflowDefinition | None = None
-        if definition is not None:
-            workflow = parse_workflow(definition)
-            name = workflow.name
-            trigger_json = json.dumps(workflow.trigger.model_dump())
-            actions_json = json.dumps([action.model_dump() for action in workflow.actions])
-            kwargs = dict(kwargs)
-            kwargs.setdefault("trigger", workflow.trigger.type)
-            kwargs.setdefault("trigger_type", workflow.trigger.type)
-            kwargs.setdefault("action", workflow.actions[0].type)
-            kwargs.setdefault("action_type", workflow.actions[0].type)
-            kwargs.setdefault("enabled", workflow.enabled)
-            kwargs["trigger_json"] = trigger_json
-            kwargs["actions_json"] = actions_json
-            if workflow.conditions is not None:
-                kwargs["conditions_json"] = json.dumps(workflow.conditions)
-            if workflow.schedule is not None:
-                kwargs["schedule"] = workflow.schedule
-        else:
-            name = (
-                kwargs.get("name")
+        if definition is None:
+            raw_trigger = kwargs.get("trigger") or kwargs.get("trigger_type") or "schedule"
+            if isinstance(raw_trigger, str):
+                raw_trigger = {"type": raw_trigger}
+            raw_actions = kwargs.get("actions")
+            if raw_actions is None:
+                raw_actions = [
+                    {
+                        "type": kwargs.get("action") or kwargs.get("action_type") or "notify",
+                        "params": kwargs.get("action_config") or {},
+                    }
+                ]
+            definition = {
+                "name": kwargs.get("name")
                 or kwargs.get("title")
                 or kwargs.get("automation_name")
                 or (args[0] if args and isinstance(args[0], str) else None)
-                or "Automation"
-            )
-        kind = kwargs.get("kind") or kwargs.get("type") or kwargs.get("automation_type")
-        trigger = kwargs.get("trigger") or kwargs.get("trigger_type") or kwargs.get("event") or kwargs.get("event_type")
-        trigger_type = kwargs.get("trigger_type") or kwargs.get("trigger")
-        event = kwargs.get("event") or kwargs.get("event_type")
-        event_type = kwargs.get("event_type") or kwargs.get("event")
-        action = kwargs.get("action") or kwargs.get("action_type")
-        action_type = kwargs.get("action_type") or kwargs.get("action")
-        status = kwargs.get("status") or "active"
-        config_json = kwargs.get("config_json") or kwargs.get("config")
-        if isinstance(config_json, (dict, list)):
-            config_json = json.dumps(config_json)
-        enabled = kwargs.get("enabled", True)
-        active = kwargs.get("active", True)
+                or "Automation",
+                "trigger": raw_trigger,
+                "actions": raw_actions,
+                "schedule": kwargs.get("schedule"),
+                "enabled": bool(kwargs.get("enabled", True)),
+            }
+        workflow = parse_workflow(definition)
+        self._reject_unavailable(workflow)
 
         now = utcnow()
         with self._session_factory.begin() as session:
             row = Automation(
-                name=name,
-                title=kwargs.get("title") or name,
-                kind=kind,
-                type=kind,
-                trigger=trigger,
-                trigger_type=trigger_type,
-                event=event,
-                event_type=event_type,
-                trigger_json=kwargs.get("trigger_json"),
-                actions_json=kwargs.get("actions_json"),
-                condition=kwargs.get("condition"),
-                conditions=kwargs.get("conditions"),
-                conditions_json=kwargs.get("conditions_json"),
-                filter=kwargs.get("filter"),
-                filters=kwargs.get("filters"),
-                filters_json=kwargs.get("filters_json"),
-                action=action,
-                action_type=action_type,
-                action_config=kwargs.get("action_config"),
-                config=kwargs.get("config") if isinstance(kwargs.get("config"), str) else None,
-                config_json=config_json,
-                enabled=1 if enabled else 0,
-                is_enabled=1 if enabled else 0,
-                active=1 if active else 0,
-                is_active=1 if active else 0,
-                status=status,
-                schedule=kwargs.get("schedule"),
-                cron=kwargs.get("cron"),
-                interval_seconds=kwargs.get("interval_seconds"),
-                run_at=kwargs.get("run_at"),
-                next_run_at=kwargs.get("next_run_at"),
-                connector_id=kwargs.get("connector_id"),
-                template_id=kwargs.get("template_id"),
-                document_type=kwargs.get("document_type"),
-                department=kwargs.get("department"),
-                user_id=actor.user_id,
+                name=workflow.name,
+                trigger_json=json.dumps(workflow.trigger.model_dump()),
+                conditions_json=(
+                    json.dumps(workflow.conditions) if workflow.conditions is not None else None
+                ),
+                actions_json=json.dumps([action.model_dump() for action in workflow.actions]),
+                schedule=workflow.schedule,
+                enabled=1 if workflow.enabled else 0,
+                last_run_at=None,
                 created_at=now,
-                updated_at=now,
             )
             session.add(row)
             session.flush()
@@ -395,45 +373,37 @@ class AutomationService:
             aid = first.id if hasattr(first, "id") else first
         aid = self._get_automation_id(aid)
 
+        new_workflow: WorkflowDefinition | None = None
+        new_definition = kwargs.get("definition") or kwargs.get("workflow")
+        if new_definition is not None:
+            new_workflow = parse_workflow(new_definition)
+            self._reject_unavailable(new_workflow)
         with self._session_factory.begin() as session:
             row = session.get(Automation, aid)
             if row is None:
                 raise NotFoundError(strings.t("error_not_found"))
-            if "name" in kwargs or "title" in kwargs:
+            if new_workflow is not None:
+                row.name = new_workflow.name
+                row.trigger_json = json.dumps(new_workflow.trigger.model_dump())
+                row.actions_json = json.dumps(
+                    [action.model_dump() for action in new_workflow.actions]
+                )
+                row.conditions_json = (
+                    json.dumps(new_workflow.conditions)
+                    if new_workflow.conditions is not None
+                    else None
+                )
+                row.schedule = new_workflow.schedule
+                if "enabled" not in kwargs:
+                    row.enabled = 1 if new_workflow.enabled else 0
+            elif "name" in kwargs or "title" in kwargs:
                 new_name = kwargs.get("name") or kwargs.get("title")
                 if new_name is not None:
                     row.name = new_name
-                    row.title = kwargs.get("title") or new_name
-            if "kind" in kwargs or "type" in kwargs:
-                new_kind = kwargs.get("kind") or kwargs.get("type")
-                if new_kind is not None:
-                    row.kind = new_kind
-                    row.type = kwargs.get("type") or new_kind
-            if "trigger" in kwargs or "trigger_type" in kwargs:
-                new_trigger = kwargs.get("trigger") or kwargs.get("trigger_type")
-                if new_trigger is not None:
-                    row.trigger = new_trigger
-                    row.trigger_type = kwargs.get("trigger_type") or new_trigger
-            if "action" in kwargs or "action_type" in kwargs:
-                new_action = kwargs.get("action") or kwargs.get("action_type")
-                if new_action is not None:
-                    row.action = new_action
-                    row.action_type = kwargs.get("action_type") or new_action
-            if "status" in kwargs:
-                row.status = kwargs.get("status")
+            if "schedule" in kwargs:
+                row.schedule = kwargs.get("schedule")
             if "enabled" in kwargs:
                 row.enabled = 1 if kwargs.get("enabled") else 0
-                row.is_enabled = row.enabled
-            if "active" in kwargs:
-                row.active = 1 if kwargs.get("active") else 0
-                row.is_active = row.active
-            if "config_json" in kwargs or "config" in kwargs:
-                cfg = kwargs.get("config_json") or kwargs.get("config")
-                if isinstance(cfg, (dict, list)):
-                    cfg = json.dumps(cfg)
-                if isinstance(cfg, str):
-                    row.config_json = cfg
-            row.updated_at = utcnow()
             session.flush()
             info = self._row_to_automation(row)
 
@@ -502,7 +472,7 @@ class AutomationService:
     # -- run -------------------------------------------------------------
     @authorize("manage_automations")
     def set_enabled(self, actor: ActorContext, automation_id: Any, enabled: bool) -> AutomationInfo:
-        return self.update_automation(actor, automation_id, enabled=bool(enabled), active=bool(enabled))
+        return self.update_automation(actor, automation_id, enabled=bool(enabled))
 
     @authorize("run_automations")
     def run_now(self, actor: ActorContext, automation_id: Any = None, *args: Any, **kwargs: Any) -> AutomationRunInfo:
@@ -609,17 +579,8 @@ class AutomationService:
 
     @authorize("view_automation_runs")
     def list_events(self, actor: ActorContext, automation_id: Any = None, *args: Any, **kwargs: Any) -> list[AutomationEventInfo]:
-        aid = automation_id
-        if aid is None:
-            aid = kwargs.get("automation_id") or kwargs.get("id") or kwargs.get("rule_id")
         with self._session_factory() as session:
-            query = session.query(AutomationEvent)
-            if aid is not None:
-                try:
-                    query = query.filter(AutomationEvent.automation_id == self._get_automation_id(aid))
-                except (TypeError, ValueError):
-                    pass
-            rows = query.order_by(AutomationEvent.id).all()
+            rows = session.query(AutomationEvent).order_by(AutomationEvent.id).all()
             return [self._row_to_event(row) for row in rows]
 
     @authorize("view_automation_runs")
@@ -635,7 +596,7 @@ class AutomationService:
         if aid is None and args:
             first = args[0]
             aid = first.id if hasattr(first, "id") else first
-        return self.update_automation(actor, aid, enabled=True, active=True, status=kwargs.get("status", "active"))
+        return self.update_automation(actor, aid, enabled=True)
 
     @authorize("manage_automations")
     def disable(self, actor: ActorContext, automation_id: Any = None, *args: Any, **kwargs: Any) -> AutomationInfo:
@@ -645,7 +606,7 @@ class AutomationService:
         if aid is None and args:
             first = args[0]
             aid = first.id if hasattr(first, "id") else first
-        return self.update_automation(actor, aid, enabled=False, active=False, status=kwargs.get("status", "paused"))
+        return self.update_automation(actor, aid, enabled=False)
 
 
 # Module-level aliases for import flexibility.

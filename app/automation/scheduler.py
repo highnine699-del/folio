@@ -65,7 +65,7 @@ class AutomationScheduler:
         return self._scheduler
 
     def _is_enabled(self, row: Automation) -> bool:
-        return bool(row.enabled if row.enabled is not None else row.is_enabled)
+        return bool(row.enabled)
 
     def _trigger_info(self, row: Automation) -> dict[str, Any]:
         raw = _parse_json(row.trigger_json)
@@ -73,7 +73,7 @@ class AutomationScheduler:
             return raw
         if isinstance(raw, str):
             return {"type": raw}
-        return {"type": row.trigger or row.trigger_type or "schedule"}
+        return {"type": "schedule"}
 
     def interval_seconds(self, row: Automation) -> int:
         trigger = self._trigger_info(row)
@@ -83,13 +83,11 @@ class AutomationScheduler:
             return max(1, int(trigger["interval_hours"]) * 3600)
         if trigger.get("interval_seconds"):
             return max(1, int(trigger["interval_seconds"]))
-        if row.interval_seconds:
-            return max(1, int(row.interval_seconds))
         return self._default_interval
 
     def trigger_type(self, row: Automation) -> str:
         trigger = self._trigger_info(row)
-        return str(trigger.get("type") or row.trigger or row.trigger_type or "schedule")
+        return str(trigger.get("type") or "schedule")
 
     def load(self) -> list[int]:
         """Load enabled automations and add APScheduler jobs for schedules."""
@@ -173,7 +171,7 @@ class AutomationScheduler:
                 if not self._is_enabled(row):
                     continue
                 trigger = self._trigger_info(row)
-                kind = trigger.get("type") or row.trigger or row.trigger_type
+                kind = trigger.get("type") or "schedule"
                 if kind != "schedule":
                     continue
                 if not row.last_run_at:

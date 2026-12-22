@@ -35,6 +35,10 @@ class ActionContext:
 
 Handler = Callable[[ActionContext, dict[str, Any]], dict[str, Any]]
 
+# Actions promised by the specification for Phase 8. Folio rejects them at
+# creation time and again at run time until that phase exists.
+UNAVAILABLE_ACTIONS: frozenset[str] = frozenset({"add_label", "create_draft"})
+
 _ACTIONS: dict[str, tuple[ActionSpecInfo, Handler]] = {}
 
 
