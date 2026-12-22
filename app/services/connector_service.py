@@ -7,6 +7,7 @@ metadata only. Every public method carries ``@authorize``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,11 +18,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.connectors.google import (
+    GMAIL_INTAKE_SCOPES,
     GoogleClient,
     call_with_backoff,
     is_rate_limited,
     is_token_expired,
     parse_scopes,
+    run_installed_app_flow,
 )
 from app.db.models import AutomationEvent, Connector, utcnow
 from app.errors import FolioError, NotFoundError, ValidationError
@@ -314,6 +317,66 @@ class ConnectorService:
 
         self._audit_safe(actor, "admin", "connect_google", f"connector:{connector_id}")
         return info
+
+    def _google_client_config(self, explicit: Any = None) -> dict[str, Any] | None:
+        if isinstance(explicit, dict):
+            return explicit
+        if isinstance(explicit, (str, Path)) and str(explicit):
+            try:
+                return json.loads(Path(explicit).expanduser().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+        if (
+            self._config is not None
+            and hasattr(self._config, "google_client_config")
+            and isinstance(self._config.google_client_config, dict)
+        ):
+            return self._config.google_client_config
+        env_path = os.environ.get("FOLIO_GOOGLE_CLIENT_CONFIG")
+        candidates: list[Path] = []
+        if env_path:
+            candidates.append(Path(env_path).expanduser())
+        if self._config is not None and hasattr(self._config, "data_root"):
+            candidates.append(Path(self._config.data_root) / "settings" / "google_client.json")
+        for path in candidates:
+            try:
+                if path.is_file():
+                    return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+        return None
+
+    @authorize("manage_connectors")
+    def connect_google_interactive(
+        self,
+        actor: ActorContext,
+        *args: Any,
+        **kwargs: Any,
+    ) -> ConnectorInfo:
+        """Run the Google installed-app OAuth flow and store the token in keyring."""
+        client_config = kwargs.get("client_config")
+        if client_config is None and args and isinstance(args[0], dict):
+            client_config = args[0]
+        client_config = self._google_client_config(client_config)
+        flow = kwargs.get("flow")
+        scopes = kwargs.get("scopes") or GMAIL_INTAKE_SCOPES
+        credentials = run_installed_app_flow(
+            client_config=client_config,
+            scopes=list(scopes),
+            flow=flow,
+            port=int(kwargs.get("port", 0)),
+            open_browser=bool(kwargs.get("open_browser", True)),
+        )
+        token = getattr(credentials, "refresh_token", None) or getattr(credentials, "token", None)
+        if not token:
+            raise ValidationError(strings.t("error_google_no_token"))
+        account_email = kwargs.get("account_email") or kwargs.get("email")
+        return self.connect_google(
+            actor,
+            refresh_token=str(token),
+            account_email=account_email,
+            scopes=list(getattr(credentials, "scopes", None) or scopes),
+        )
 
     # -- disconnect ------------------------------------------------------
     @authorize("manage_connectors")

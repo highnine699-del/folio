@@ -12,6 +12,7 @@ import json
 import time
 from typing import Any
 
+from app import strings
 from app.errors import FolioError
 
 try:
@@ -204,6 +205,25 @@ def build_flow(client_config: dict[str, Any] | None = None, scopes: list[str] | 
         client_config,
         scopes=scopes or GMAIL_INTAKE_SCOPES,
     )
+
+
+def run_installed_app_flow(
+    client_config: dict[str, Any] | None = None,
+    scopes: list[str] | None = None,
+    flow: Any = None,
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+):
+    """Run the Google installed-app OAuth flow and return the credentials."""
+    if flow is None:
+        flow = build_flow(client_config, scopes)
+    if flow is None:
+        raise GoogleClientError(strings.t("error_google_config_missing"))
+    try:
+        return flow.run_local_server(port=port, open_browser=open_browser)
+    except Exception as exc:
+        raise GoogleClientError(strings.t("error_google_sign_in_failed")) from exc
 
 
 def keyring_get(service_name: str, key: str) -> str | None:

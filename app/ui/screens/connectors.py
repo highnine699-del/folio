@@ -72,6 +72,7 @@ class ConnectorsScreen(QWidget):
         layout.addWidget(self.back_button)
 
         self.back_requested = self.back_button.clicked
+        self.connect_button.clicked.connect(self.connect_google)
         self.refresh_button.clicked.connect(self.refresh)
         self.fetch_button.clicked.connect(self.fetch_attachments)
         self.test_button.clicked.connect(self.test_connection)
@@ -105,6 +106,22 @@ class ConnectorsScreen(QWidget):
             self.message_label.setText(t("connectors_empty"))
         else:
             self.message_label.setText(t("connectors_loaded"))
+
+    def connect_google(self) -> None:
+        if self._connectors is None or self._actor is None:
+            self.message_label.setText(t("connectors_not_available"))
+            return
+        try:
+            self._connectors.connect_google_interactive(self._actor)
+        except FolioError as exc:
+            self.message_label.setText(exc.message)
+            return
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Could not connect Google")
+            self.message_label.setText(t("error_google_sign_in_failed"))
+            return
+        self.refresh()
+        self.message_label.setText(t("connectors_connect_done"))
 
     def fetch_attachments(self) -> None:
         if self._connectors is None or self._actor is None:

@@ -7,8 +7,9 @@ from file_factory import make_pdf
 from PySide6.QtCore import Qt
 
 from app import strings
-from app.connectors.google import GoogleClient
-from app.db.models import AutomationEvent
+from app.connectors import google as google_module
+from app.connectors.google import GoogleClient, run_installed_app_flow
+from app.db.models import AutomationEvent, Connector
 from app.errors import FolioError
 from app.services.connector_service import ConnectorService
 from app.ui.main_window import MainWindow
@@ -125,6 +126,65 @@ def test_rate_limit_backs_off_and_retries(context, actor):
     assert result == []
     assert client.list_calls == 3
     assert len(sleeps) == 2
+
+
+class FakeKeyring:
+    def __init__(self):
+        self.values = {}
+
+    def keyring_get(self, service, key):
+        return self.values.get((service, key))
+
+    def keyring_set(self, service, key, value):
+        self.values[(service, key)] = value
+
+    def keyring_delete(self, service, key):
+        self.values.pop((service, key), None)
+
+
+class FakeFlow:
+    def __init__(self, credentials):
+        self.credentials = credentials
+        self.calls = []
+
+    def run_local_server(self, port=0, open_browser=True):
+        self.calls.append((port, open_browser))
+        return self.credentials
+
+
+class FakeCredentials:
+    refresh_token = "refresh-token-123"
+    token = "access-token-456"
+    scopes = ("https://www.googleapis.com/auth/gmail.readonly",)
+
+
+def test_installed_app_oauth_flow_stores_token_only_in_keyring(context, actor):
+    keyring = FakeKeyring()
+    service = ConnectorService(
+        context.db.session_factory,
+        context.config,
+        context.settings,
+        context.audit,
+        keyring_module=keyring,
+        ingest=context.ingest,
+    )
+    flow = FakeFlow(FakeCredentials())
+    info = service.connect_google_interactive(actor, flow=flow, account_email="ada@example.com")
+    assert flow.calls == [(0, True)]
+    assert keyring.values[("folio", f"connector:{info.id}")] == "refresh-token-123"
+    with context.db.session() as session:
+        row = session.get(Connector, info.id)
+        for column in ("secret_ref", "token_ref", "keyring_key"):
+            assert getattr(row, column) == f"connector:{info.id}"
+        assert "refresh-token-123" not in repr(row.__dict__)
+
+
+def test_run_installed_app_flow_uses_build_flow(monkeypatch):
+    flow = FakeFlow(FakeCredentials())
+    monkeypatch.setattr(google_module, "build_flow", lambda config, scopes: flow)
+    credentials = run_installed_app_flow(client_config={"installed": {}})
+    assert credentials is flow.credentials
+    assert flow.calls == [(0, True)]
 
 
 def test_connectors_screen_is_reachable_from_home(qtbot, context, actor, qapp):

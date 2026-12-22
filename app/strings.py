@@ -283,6 +283,10 @@ TEXT: dict[str, str] = {
     "error_google_not_connected": "Google is not connected yet. Press Connect Google first.",
     "error_google_reconnect": "Your Google connection has expired. Press Reconnect to continue.",
     "error_google_unreachable": "Folio could not reach Gmail. Check the internet connection and try again.",
+    "error_google_config_missing": "Google sign-in is not set up. Add the Google client configuration file first.",
+    "error_google_sign_in_failed": "Google sign-in did not finish. Press Connect Google and try again.",
+    "error_google_no_token": "Google did not return a sign-in token. Press Connect Google and try again.",
+    "connectors_connect_done": "Connected to Google.",
     # Home links
     "home_connectors_link": "Connections",
     "home_automations_link": "Automations",
@@ -341,6 +345,8 @@ TEXT: dict[str, str] = {
     "error_automation_action_failed": "The action {action} could not finish. Check the setup and try again.",
     "error_automation_missing_input": "The automation needs a value for {field}.",
     "error_automation_not_ready": "This automation action is not ready in this version.",
+    "error_automation_phase8_only": "The action {action} is not available until Phase 8. Remove it from this automation for now.",
+    "error_automation_trigger_unknown": "This automation uses a trigger Folio does not know: {trigger}.",
 }
 
 
