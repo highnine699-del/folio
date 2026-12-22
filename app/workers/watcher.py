@@ -58,6 +58,7 @@ class IncomingWatcher:
         settle_seconds: float = 1.0,
         poll_interval: float = 0.2,
         on_result: Callable[[JobInfo], None] | None = None,
+        dispatcher: object | None = None,
     ):
         self.incoming_dir = Path(incoming_dir)
         self._ingest = ingest
@@ -65,6 +66,7 @@ class IncomingWatcher:
         self.settle_seconds = settle_seconds
         self.poll_interval = poll_interval
         self._on_result = on_result
+        self._dispatcher = dispatcher
         self._lock = threading.Lock()
         self._pending: set[Path] = set()
         self._threads: list[threading.Thread] = []
@@ -169,6 +171,19 @@ class IncomingWatcher:
                     self._on_result(job)
                 except Exception:  # pragma: no cover - callback must not break watcher
                     logger.exception("Watcher result callback failed")
+            if self._dispatcher is not None:
+                try:
+                    self._dispatcher.dispatch_trigger(
+                        "new_file",
+                        event_key=f"file:{job.id}",
+                        connector="folder",
+                        payload={"path": str(path), "job_id": job.id},
+                        document_id=getattr(job, "document_id", None),
+                    )
+                except Exception as exc:  # noqa: BLE001 - dispatch must not break watcher
+                    logger.warning(
+                        "Could not dispatch new_file trigger: %s", type(exc).__name__
+                    )
         finally:
             with self._lock:
                 self._pending.discard(path)

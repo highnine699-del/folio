@@ -8,7 +8,22 @@ import logging
 import pytest
 from file_factory import make_pdf
 
+from app.connectors import google as google_module
 from app.errors import FolioError
+
+
+class _FakeKeyring:
+    @staticmethod
+    def set_password(service, key, value):
+        return None
+
+    @staticmethod
+    def get_password(service, key):
+        return "SECRET-TOKEN-987654"
+
+    @staticmethod
+    def delete_password(service, key):
+        return None
 
 
 class _FakeGmail:
@@ -35,7 +50,10 @@ def actor(context, supervisor):
     return context.users.sign_in("Ada Boss", "2468")
 
 
-def test_logs_never_contain_document_text_email_body_or_tokens(context, actor, tmp_path):
+def test_logs_never_contain_document_text_email_body_or_tokens(
+    context, actor, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(google_module, "_keyring", _FakeKeyring)
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     folio_logger = logging.getLogger("folio")

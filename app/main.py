@@ -96,6 +96,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         audit=audit,
     )
     scheduler = AutomationScheduler(factory, automation_runner)
+    connectors._set_dispatcher(scheduler)
     automations = AutomationService(
         factory,
         config,
@@ -147,7 +148,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
     incoming = Path(incoming_value) if incoming_value else context.config.incoming_dir
     incoming.mkdir(parents=True, exist_ok=True)
     context.ingest.resume_unfinished_jobs(SYSTEM_ACTOR)
-    watcher = IncomingWatcher(incoming, context.ingest)
+    watcher = IncomingWatcher(incoming, context.ingest, dispatcher=context.scheduler)
     watcher.start()
     context.watcher = watcher
     main_window = MainWindow(

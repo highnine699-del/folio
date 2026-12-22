@@ -7,6 +7,7 @@ metadata only. Every public method carries ``@authorize``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from app import strings
 from app.connectors.google import (
     GMAIL_INTAKE_SCOPES,
     GoogleClient,
+    build_credentials,
+    build_gmail_service,
     call_with_backoff,
     is_rate_limited,
     is_token_expired,
@@ -34,6 +37,8 @@ from app.services.audit_service import AuditService
 
 KEYRING_SERVICE = "folio"
 DEFAULT_KEYRING_SERVICE = KEYRING_SERVICE
+
+logger = logging.getLogger("folio.connectors")
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,7 @@ class ConnectorService:
         self._session_factory = session_factory
         self._ingest = kwargs.get("ingest")
         self._retry_sleep = kwargs.get("retry_sleep")
+        self._dispatcher = kwargs.get("dispatcher") or kwargs.get("automation_dispatcher")
         # Resolve positional arguments in a few common layouts.
         for candidate in args:
             if isinstance(candidate, AuditService):
@@ -149,26 +155,26 @@ class ConnectorService:
         except Exception:  # noqa: BLE001
             return None
 
+    def _set_dispatcher(self, dispatcher: Any) -> None:
+        """Wire the automation runner or scheduler for new_email_attachment."""
+        self._dispatcher = dispatcher
+
     def _kr_set(self, key: str, value: str) -> None:
         backend = self._keyring_backend()
-        if hasattr(backend, "keyring_set"):
-            try:
+        try:
+            if hasattr(backend, "keyring_set"):
                 backend.keyring_set(self._keyring_service, key, value)
                 return
-            except Exception:  # noqa: BLE001
-                return
-        if hasattr(backend, "set_password"):
-            try:
+            if hasattr(backend, "set_password"):
                 backend.set_password(self._keyring_service, key, value)
                 return
-            except Exception:  # noqa: BLE001
-                return
-        from app.connectors import google as _google
+            from app.connectors import google as _google
 
-        try:
             _google.keyring_set(self._keyring_service, key, value)
-        except Exception:  # noqa: BLE001
-            return
+        except FolioError:
+            raise
+        except Exception as exc:
+            raise FolioError(strings.t("error_keyring_store_failed")) from exc
 
     def _kr_delete(self, key: str) -> None:
         backend = self._keyring_backend()
@@ -313,7 +319,14 @@ class ConnectorService:
             info = self._row_to_info(row)
 
         if refresh_token is not None:
-            self._kr_set(self._keyring_key(connector_id), str(refresh_token))
+            try:
+                self._kr_set(self._keyring_key(connector_id), str(refresh_token))
+            except Exception:
+                with self._session_factory.begin() as session:
+                    row = session.get(Connector, connector_id)
+                    if row is not None:
+                        session.delete(row)
+                raise
 
         self._audit_safe(actor, "admin", "connect_google", f"connector:{connector_id}")
         return info
@@ -515,13 +528,6 @@ class ConnectorService:
                         external_event_id=external_event_id,
                         first_seen_at=now,
                         processed_at=None,
-                        event_type="gmail_message",
-                        type="gmail_message",
-                        kind=connector,
-                        detail=None,
-                        message=None,
-                        at=now,
-                        created_at=now,
                     )
                 )
         except IntegrityError:
@@ -547,7 +553,13 @@ class ConnectorService:
             token = self._kr_get(self._keyring_key(int(connector_id)))
         if not token:
             raise ValidationError(strings.t("error_google_not_connected"))
-        return GoogleClient(credentials=token)
+        credentials = build_credentials(
+            token,
+            client_config=self._google_client_config(),
+            scopes=GMAIL_INTAKE_SCOPES,
+        )
+        service = build_gmail_service(credentials)
+        return GoogleClient(credentials=credentials, service=service)
 
     def _resolve_connector_id(self, connector_id: Any) -> int | None:
         if connector_id is None:
@@ -652,6 +664,23 @@ class ConnectorService:
                 )
             self._mark_message_processed(connector_key, key)
             results.extend(saved)
+            if saved and self._dispatcher is not None:
+                try:
+                    self._dispatcher.dispatch_trigger(
+                        "new_email_attachment",
+                        event_key=key,
+                        connector="gmail",
+                        payload={
+                            "message_id": message_id,
+                            "files": [item["path"] for item in saved],
+                            "job_ids": [item["job_id"] for item in saved],
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Could not dispatch new_email_attachment trigger: %s",
+                        type(exc).__name__,
+                    )
         self._audit_safe(actor, "read", "fetch_gmail_attachments", f"connector:{connector_id}")
         return results
 

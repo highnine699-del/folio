@@ -24,6 +24,7 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 GMAIL_INTAKE_SCOPES = [GMAIL_READONLY_SCOPE]
+GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 ALLOWED_GOOGLE_METHODS = frozenset(
     {
@@ -82,10 +83,22 @@ def call_with_backoff(
 
 
 def _decode_body(data: str | None) -> bytes:
+    """Decode Gmail base64url attachment data (tolerant of missing padding)."""
     if not data:
         return b""
+    if isinstance(data, bytes):
+        data = data.decode("ascii")
     padding = "=" * (-len(data) % 4)
     return base64.urlsafe_b64decode(data + padding)
+
+
+def _collect_parts(part: dict[str, Any]):
+    """Yield a MIME part and all nested parts."""
+    if not isinstance(part, dict):
+        return
+    yield part
+    for child in part.get("parts") or []:
+        yield from _collect_parts(child)
 
 
 class GoogleClient:
@@ -142,7 +155,7 @@ class GoogleClient:
         for header in headers:
             if str(header.get("name", "")).lower() == "subject":
                 subject = header.get("value", "")
-        for part in raw.get("payload", {}).get("parts", []) or []:
+        for part in _collect_parts(raw.get("payload") or {}):
             filename = part.get("filename") or ""
             body = part.get("body", {}) or {}
             attachment_id = body.get("attachmentId")
@@ -193,6 +206,53 @@ class GoogleClient:
         return destination
 
 
+def _client_info(client_config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the installed-app client block from a Google client config."""
+    if not isinstance(client_config, dict):
+        return None
+    for key in ("installed", "web"):
+        block = client_config.get(key)
+        if isinstance(block, dict) and block.get("client_id"):
+            return block
+    if client_config.get("client_id"):
+        return client_config
+    return None
+
+
+def build_credentials(
+    refresh_token: str | None,
+    client_config: dict[str, Any] | None = None,
+    scopes: list[str] | None = None,
+):
+    """Build Google credentials from the stored refresh token and client config."""
+    if not refresh_token:
+        raise GoogleClientError(strings.t("error_google_no_token"))
+    info = _client_info(client_config)
+    if info is None:
+        raise GoogleClientError(strings.t("error_google_config_missing"))
+    try:
+        from google.oauth2.credentials import Credentials
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise GoogleClientError(strings.t("error_google_config_missing")) from exc
+    return Credentials(
+        token=None,
+        refresh_token=str(refresh_token),
+        token_uri=str(info.get("token_uri") or GOOGLE_TOKEN_URI),
+        client_id=str(info.get("client_id")),
+        client_secret=str(info.get("client_secret") or ""),
+        scopes=list(scopes or GMAIL_INTAKE_SCOPES),
+    )
+
+
+def build_gmail_service(credentials: Any):
+    """Build a read-only Gmail API service from Google credentials."""
+    try:
+        from googleapiclient.discovery import build
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise GoogleClientError(strings.t("error_google_config_missing")) from exc
+    return build("gmail", "v1", credentials=credentials, cache_discovery=False)
+
+
 def build_flow(client_config: dict[str, Any] | None = None, scopes: list[str] | None = None):
     """Build an installed-app OAuth flow when google-auth-oauthlib is present."""
     try:
@@ -236,12 +296,13 @@ def keyring_get(service_name: str, key: str) -> str | None:
 
 
 def keyring_set(service_name: str, key: str, value: str) -> None:
+    """Store a secret. Raise a plain-language error when storage fails."""
     if _keyring is None:
-        return
+        raise GoogleClientError(strings.t("error_keyring_store_failed"))
     try:
         _keyring.set_password(service_name, key, value)
-    except (RuntimeError, OSError, ValueError, KeyError):
-        return
+    except Exception as exc:
+        raise GoogleClientError(strings.t("error_keyring_store_failed")) from exc
 
 
 def keyring_delete(service_name: str, key: str) -> None:
