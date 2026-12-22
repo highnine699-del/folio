@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.ui.strings import t
 
@@ -50,6 +50,19 @@ class HomeScreen(QWidget):
         self.recent_empty.setObjectName("mutedText")
         self.recent_empty.setWordWrap(True)
         layout.addWidget(self.recent_empty)
+
+        # Small links for connections and automations. These are not one of
+        # the four big home buttons.
+        links = QHBoxLayout()
+        self.connectors_button = QPushButton(t("home_connectors_link"))
+        self.connectors_button.setObjectName("linkButton")
+        self.connectors_button.clicked.connect(lambda: self.navigate.emit("connectors"))
+        links.addWidget(self.connectors_button)
+        self.automations_button = QPushButton(t("home_automations_link"))
+        self.automations_button.setObjectName("linkButton")
+        self.automations_button.clicked.connect(lambda: self.navigate.emit("automations"))
+        links.addWidget(self.automations_button)
+        layout.addLayout(links)
         layout.addStretch(1)
 
         if self.buttons:

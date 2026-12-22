@@ -463,3 +463,25 @@ and any new dependency.
   only).
 - The `templates` table is created by migration `0002_templates`. The
   `letters/` output folder is created on demand.
+
+## Phase 6 and Phase 7 completion (Gmail intake and automation engine)
+
+- Migration `0005_gmail_events` adds `trigger_json` and `actions_json` to
+  `automations`, and `connector`, `external_event_id`, `first_seen_at`,
+  `processed_at` to `automation_events` with a UNIQUE index on
+  `(connector, external_event_id)`. This follows specification 16.5A.
+- Gmail intake uses only the `gmail.readonly` scope. `GoogleClient` stays an
+  allowlist wrapper. No send call is implemented.
+- `ConnectorService.fetch_gmail_attachments` records one event key per
+  message before downloading attachments. A second fetch skips the message.
+  Attachments are saved in the incoming folder and passed to
+  `IngestService.import_file` when it is wired in.
+- Expired tokens raise `error_google_reconnect`. Rate limits retry with
+  growing delays through `call_with_backoff`.
+- Phase 7 adds `app/automation/schema.py` (pydantic workflow schema),
+  `actions.py` (action registry), `runner.py` (per-automation execution lock
+  and event keys) and `scheduler.py` (APScheduler loading and one missed-run
+  catch-up). `AutomationService` validates workflow JSON and delegates runs
+  to the runner.
+- `ConnectorsScreen` and `AutomationsScreen` are reachable from small links on
+  the home screen, so the four big home buttons stay unchanged.

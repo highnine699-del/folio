@@ -7,6 +7,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.automation.runner import AutomationRunner
+from app.automation.scheduler import AutomationScheduler
 from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
 from app.logging_setup import setup_logging
@@ -52,8 +54,12 @@ class AppContext:
     tasks: BackgroundTasks
     theme: ThemeManager
     watcher: IncomingWatcher | None = None
+    automation_runner: AutomationRunner | None = None
+    scheduler: AutomationScheduler | None = None
 
     def close(self) -> None:
+        if self.scheduler is not None:
+            self.scheduler.shutdown()
         if self.watcher is not None:
             self.watcher.stop()
         self.tasks.shutdown(wait=True)
@@ -78,8 +84,29 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     review = ReviewService(factory, config, settings, audit, archive)
     search = SearchService(factory, config, settings, audit)
     letters = LetterService(factory, config, audit)
-    connectors = ConnectorService(factory, config, settings, audit)
-    automations = AutomationService(factory, config, settings, audit)
+    connectors = ConnectorService(factory, config, settings, audit, ingest=ingest)
+    automation_runner = AutomationRunner(
+        factory,
+        actor=SYSTEM_ACTOR,
+        config=config,
+        ingest=ingest,
+        connector=connectors,
+        letters=letters,
+        settings=settings,
+        audit=audit,
+    )
+    scheduler = AutomationScheduler(factory, automation_runner)
+    automations = AutomationService(
+        factory,
+        config,
+        settings,
+        audit,
+        runner=automation_runner,
+        scheduler=scheduler,
+        ingest=ingest,
+        connector=connectors,
+        letters=letters,
+    )
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
     theme = ThemeManager(settings, SYSTEM_ACTOR)
@@ -101,6 +128,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         runner=runner,
         tasks=tasks,
         theme=theme,
+        automation_runner=automation_runner,
+        scheduler=scheduler,
     )
     # Flexible aliases for connector access.
     context.connector = connectors
@@ -136,6 +165,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
     )
     windows.append(main_window)
     main_window.show()
+    context.scheduler.start()
     return main_window
 
 

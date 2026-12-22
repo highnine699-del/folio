@@ -332,3 +332,18 @@ option that fits the specification.
 - `get_fields` uses the `generate_letters` permission, because operators
   need it to fill in a form. `save_fields` uses
   `register_letter_template` (supervisor only), as the matrix says.
+
+## Phase 6 and Phase 7 completion
+
+- Gmail intake is exposed as a supervisor action under `manage_connectors`,
+  because the 16.6 matrix has no separate Gmail fetch row. Scheduled runs go
+  through the runner as the system actor with `run_automations`.
+- `ConnectorsScreen` and `AutomationsScreen` are reached from two small link
+  buttons on the home screen. The four big home buttons stay as listed in
+  section 10.
+- Gmail label and draft actions are placeholders in Phase 7. They do not call
+  Google and never send mail. Labels and drafts are Phase 8 work.
+- Attachment file names are reduced to safe characters before saving in the
+  incoming folder. A name clash gets a numeric suffix.
+- The automation runner stops a run on the first failed action and records
+  the failed action name in the run history. Later runs are not blocked.

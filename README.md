@@ -1,0 +1,100 @@
+# Folio
+
+Folio is a desktop app for small offices. It brings paper and email attachments in, cleans and reads them, and helps a person name, review and file each document. It also fills Word letter templates and runs simple scheduled automations.
+
+It is built with Python and PySide6. It has no server. All data stays on one computer.
+
+> Status: Phases 0 to 7 of the master specification are built. Phases 8 to 12 (email priority and drafts, assistant, splitting and reorganise, packaging, security gate) are not built yet. Folio is for demos and test data only until the security gate is met.
+
+## What works today
+
+- **First-run setup and sign-in.** Create the first supervisor with a PIN, choose folders, set text size and high contrast. PINs are hashed with Argon2. Repeated wrong tries lock the account.
+- **Scan or Add Papers (Phase 1).** Add PDF, JPG, PNG and TIFF files, or use a watched scan folder. Originals are copied, hash-verified (SHA-256), set read-only, and never changed. Exact duplicates are detected.
+- **Clean and read (Phase 2).** Pages are rendered, cleaned and read with Tesseract. OCR runs on the original and the cleaned page; both results and confidence scores are stored. The better result is chosen and can be changed by the reviewer.
+- **Suggest, review, archive (Phase 3).** Rule-based names and folders, then optional AI suggestions. A supervisor approves into the archive. Archive writes audit and provenance rows in one transaction.
+- **Find a Document (Phase 4).** Full-text search with SQLite FTS5, filters, highlighted snippets and a document viewer with history.
+- **Letters and Forms (Phase 5).** Register Word templates, detect placeholders, fill the form and make Word and PDF letters.
+- **Connections (Phase 6).** Connect Google with the installed-app OAuth flow. Tokens go in the operating system keyring. Gmail intake uses `gmail.readonly` only. Attachments are saved to the incoming folder and enter the pipeline once per message.
+- **Automations (Phase 7).** A pydantic workflow schema, an action registry, an execution lock, event keys, an APScheduler schedule, one missed-run catch-up, run history, an on/off switch, a small wizard and a templates tab.
+
+## Requirements
+
+- Python 3.11 or newer
+- Tesseract OCR (with English data)
+- For PDF letters: Microsoft Word or LibreOffice (optional)
+- For Google: a Google Cloud project with the Gmail API enabled and the `gmail.readonly` scope
+
+## Install
+
+```bash
+python -m venv .venv
+. .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -e .[dev]
+```
+
+Dependencies are pinned in `requirements.lock`. The app uses `opencv-python-headless`, never `opencv-python`.
+
+## Run
+
+```bash
+python -m app.main
+```
+
+On first run, Folio creates its data folders under the user data folder (or `FOLIO_DATA_DIR` if set) and shows the setup wizard. Data folders: `originals`, `derivatives`, `archive`, `incoming`, `templates`, `letters`, `logs`, `db`.
+
+Rebuild the search index:
+
+```bash
+python -m app.main rebuild-index --user "Supervisor Name"
+```
+
+## Test
+
+```bash
+pytest
+```
+
+The suite runs headless Qt on Linux with `QT_QPA_PLATFORM=offscreen`. On a machine without system Qt libraries, set `LD_LIBRARY_PATH` for the bundled Qt libraries. Tests use a temporary data folder and database.
+
+## Security and privacy
+
+- Originals are immutable. The app has no code path that edits an original.
+- The SHA-256 hash of a source file is stored once, in `source_files`.
+- Two roles: Operator and Supervisor. Every service method checks the permission matrix through `@authorize`.
+- Audit and provenance rows are insert-only in application code.
+- Secrets live in the keyring only. Tokens are never written to the database or the logs.
+- Document text, email bodies and tokens are not written to logs. A test checks this.
+- Gmail uses an allowlist wrapper. No send call is implemented and no Send button exists.
+- A local PIN does not protect against someone with administrator access to the Windows computer. See `docs/SECURITY.md`.
+- Version 1 supports one Windows computer. A shared network folder for the database or archive is unsupported.
+
+## Project layout
+
+```
+app/
+  automation/    # workflow schema, action registry, runner, scheduler
+  connectors/    # Google allowlist client and OAuth helpers
+  db/            # models and Alembic migrations
+  letters/       # template store and filler
+  pipeline/      # receive, probe, render, enhance, ocr, suggest, naming
+  security/      # permissions matrix, roles, PIN hashing
+  services/      # ingest, review, archive, search, letters, connectors, automations
+  ui/            # PySide6 screens, theme and strings
+  workers/       # watcher and background runner
+docs/            # master specification, architecture, decisions, assumptions, security
+tests/           # unit tests and fixtures
+```
+
+All user-facing text lives in `app/strings.py`. Services never import UI code.
+
+## Documentation
+
+- [Master specification](docs/MASTER_SPEC.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Decisions](docs/DECISIONS.md)
+- [Assumptions](docs/ASSUMPTIONS.md)
+- [Security](docs/SECURITY.md)
+
+## License
+
+No license file is present in this repository yet. Add one before publishing or distributing the app.

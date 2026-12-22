@@ -7,6 +7,7 @@ recorded for each execution. Every public method carries ``@authorize``.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -14,12 +15,15 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
+from app.automation.runner import AutomationRunner
+from app.automation.schema import WorkflowDefinition, parse_workflow
 from app.db.models import Automation, AutomationEvent, AutomationRun, utcnow
 from app.errors import NotFoundError
-from app.security.permissions import ActorContext, authorize
+from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 
 KEYRING_SERVICE = "folio"
+logger = logging.getLogger("folio.automation")
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,17 @@ class AutomationService:
         self._settings = settings
         self._audit = audit
         self._clock = kwargs.get("clock") or (lambda: datetime.now(UTC))
+        self._runner = kwargs.get("runner") or AutomationRunner(
+            session_factory,
+            actor=SYSTEM_ACTOR,
+            config=config,
+            ingest=kwargs.get("ingest"),
+            connector=kwargs.get("connector"),
+            letters=kwargs.get("letters"),
+            settings=settings,
+            audit=audit,
+        )
+        self._scheduler = kwargs.get("scheduler")
 
     # -- helpers ----------------------------------------------------------
     def _audit_safe(self, actor: ActorContext, event_class: str, action: str, target: str | None) -> None:
@@ -245,13 +260,38 @@ class AutomationService:
     # -- create -----------------------------------------------------------
     @authorize("manage_automations")
     def create_automation(self, actor: ActorContext, *args: Any, **kwargs: Any) -> AutomationInfo:
-        name = (
-            kwargs.get("name")
-            or kwargs.get("title")
-            or kwargs.get("automation_name")
-            or (args[0] if args and isinstance(args[0], str) else None)
-            or "Automation"
-        )
+        definition = kwargs.get("definition") or kwargs.get("workflow")
+        if definition is None:
+            for candidate in args:
+                if hasattr(candidate, "model_dump") or isinstance(candidate, dict):
+                    definition = candidate
+                    break
+        workflow: WorkflowDefinition | None = None
+        if definition is not None:
+            workflow = parse_workflow(definition)
+            name = workflow.name
+            trigger_json = json.dumps(workflow.trigger.model_dump())
+            actions_json = json.dumps([action.model_dump() for action in workflow.actions])
+            kwargs = dict(kwargs)
+            kwargs.setdefault("trigger", workflow.trigger.type)
+            kwargs.setdefault("trigger_type", workflow.trigger.type)
+            kwargs.setdefault("action", workflow.actions[0].type)
+            kwargs.setdefault("action_type", workflow.actions[0].type)
+            kwargs.setdefault("enabled", workflow.enabled)
+            kwargs["trigger_json"] = trigger_json
+            kwargs["actions_json"] = actions_json
+            if workflow.conditions is not None:
+                kwargs["conditions_json"] = json.dumps(workflow.conditions)
+            if workflow.schedule is not None:
+                kwargs["schedule"] = workflow.schedule
+        else:
+            name = (
+                kwargs.get("name")
+                or kwargs.get("title")
+                or kwargs.get("automation_name")
+                or (args[0] if args and isinstance(args[0], str) else None)
+                or "Automation"
+            )
         kind = kwargs.get("kind") or kwargs.get("type") or kwargs.get("automation_type")
         trigger = kwargs.get("trigger") or kwargs.get("trigger_type") or kwargs.get("event") or kwargs.get("event_type")
         trigger_type = kwargs.get("trigger_type") or kwargs.get("trigger")
@@ -277,6 +317,8 @@ class AutomationService:
                 trigger_type=trigger_type,
                 event=event,
                 event_type=event_type,
+                trigger_json=kwargs.get("trigger_json"),
+                actions_json=kwargs.get("actions_json"),
                 condition=kwargs.get("condition"),
                 conditions=kwargs.get("conditions"),
                 conditions_json=kwargs.get("conditions_json"),
@@ -311,6 +353,11 @@ class AutomationService:
             info = self._row_to_automation(row)
 
         self._audit_safe(actor, "admin", "create_automation", f"automation:{info.id}")
+        if self._scheduler is not None:
+            try:
+                self._scheduler.sync()
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not sync the automation scheduler")
         return info
 
     @authorize("manage_automations")
@@ -391,6 +438,11 @@ class AutomationService:
             info = self._row_to_automation(row)
 
         self._audit_safe(actor, "admin", "update_automation", f"automation:{aid}")
+        if self._scheduler is not None:
+            try:
+                self._scheduler.sync()
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not sync the automation scheduler")
         return info
 
     @authorize("manage_automations")
@@ -448,6 +500,14 @@ class AutomationService:
         self.delete(actor, *args, **kwargs)
 
     # -- run -------------------------------------------------------------
+    @authorize("manage_automations")
+    def set_enabled(self, actor: ActorContext, automation_id: Any, enabled: bool) -> AutomationInfo:
+        return self.update_automation(actor, automation_id, enabled=bool(enabled), active=bool(enabled))
+
+    @authorize("run_automations")
+    def run_now(self, actor: ActorContext, automation_id: Any = None, *args: Any, **kwargs: Any) -> AutomationRunInfo:
+        return self.run_automation(actor, automation_id, *args, **kwargs)
+
     @authorize("run_automations")
     def run_automation(self, actor: ActorContext, automation_id: Any = None, *args: Any, **kwargs: Any) -> AutomationRunInfo:
         aid = automation_id
@@ -458,46 +518,29 @@ class AutomationService:
             aid = first.id if hasattr(first, "id") else first
         aid = self._get_automation_id(aid)
 
-        now = utcnow()
         document_id = kwargs.get("document_id") or kwargs.get("document")
         trigger_source = kwargs.get("trigger_source") or kwargs.get("source") or "manual"
-
-        with self._session_factory.begin() as session:
-            automation = session.get(Automation, aid)
-            if automation is None:
-                raise NotFoundError(strings.t("error_not_found"))
-            run = AutomationRun(
-                automation_id=aid,
-                status="success",
-                trigger_source=trigger_source,
-                started_at=now,
-                finished_at=now,
-                run_at=now,
-                message="Automation run completed.",
-                document_id=document_id,
-                created_at=now,
-            )
-            session.add(run)
-            session.flush()
-            event = AutomationEvent(
-                automation_id=aid,
-                run_id=run.id,
-                event_type="run",
-                type="run",
-                kind=getattr(automation, "kind", None),
-                detail="Automation run completed.",
-                message="Automation run completed.",
-                at=now,
-                created_at=now,
-            )
-            session.add(event)
-            automation.last_run_at = now
-            automation.updated_at = now
-            session.flush()
-            info = self._row_to_run(run)
-
-        self._audit_safe(actor, "admin", "run_automation", f"automation:{aid}")
-        return info
+        event_key = kwargs.get("event_key") or kwargs.get("external_event_id")
+        connector = kwargs.get("connector") or "automation"
+        result = self._runner.run(
+            aid,
+            actor,
+            trigger_source=trigger_source,
+            event_key=event_key,
+            connector=connector,
+            document_id=document_id,
+        )
+        return AutomationRunInfo(
+            id=result.id if result.id is not None else 0,
+            automation_id=aid,
+            status=result.status,
+            trigger_source=trigger_source,
+            started_at=result.started_at,
+            finished_at=result.finished_at,
+            message=result.message,
+            error=result.error,
+            document_id=document_id,
+        )
 
     @authorize("run_automations")
     def run(self, actor: ActorContext, *args: Any, **kwargs: Any) -> AutomationRunInfo:

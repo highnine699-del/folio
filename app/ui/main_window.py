@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
+from app.ui.screens.automations import AutomationsScreen
 from app.ui.screens.connectors import ConnectorsScreen
 from app.ui.screens.find import FindScreen
 from app.ui.screens.home import HomeScreen
@@ -87,6 +88,11 @@ class MainWindow(QMainWindow):
             self.connectors.back_requested.connect(self.go_home)
         self.stack.addWidget(self.connectors)
 
+        self.automations = AutomationsScreen(automations=automations, actor=actor)
+        if hasattr(self.automations, "back_requested"):
+            self.automations.back_requested.connect(self.go_home)
+        self.stack.addWidget(self.automations)
+
         self.placeholders: dict[str, PlaceholderScreen] = {}
         for key, title_key in PLACEHOLDER_TITLES.items():
             screen = PlaceholderScreen(title_key)
@@ -107,6 +113,14 @@ class MainWindow(QMainWindow):
         if key == "letters":
             self.stack.setCurrentWidget(self.letters)
             self.letters.refresh()
+            return
+        if key == "connectors":
+            self.stack.setCurrentWidget(self.connectors)
+            self.connectors.refresh()
+            return
+        if key == "automations":
+            self.stack.setCurrentWidget(self.automations)
+            self.automations.refresh()
             return
         screen = self.placeholders.get(key)
         if screen is None:
