@@ -7,18 +7,25 @@ metadata only. Every public method carries ``@authorize``.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.connectors.google import (
     GoogleClient,
+    call_with_backoff,
+    is_rate_limited,
+    is_token_expired,
     parse_scopes,
 )
-from app.db.models import Connector, utcnow
-from app.errors import NotFoundError, ValidationError
+from app.db.models import AutomationEvent, Connector, utcnow
+from app.errors import FolioError, NotFoundError, ValidationError
+from app.pipeline.receive import is_supported
 from app.security.permissions import ActorContext, authorize
 from app.services.audit_service import AuditService
 
@@ -56,6 +63,8 @@ class ConnectorService:
         **kwargs: Any,
     ) -> None:
         self._session_factory = session_factory
+        self._ingest = kwargs.get("ingest")
+        self._retry_sleep = kwargs.get("retry_sleep")
         # Resolve positional arguments in a few common layouts.
         for candidate in args:
             if isinstance(candidate, AuditService):
@@ -403,6 +412,193 @@ class ConnectorService:
         result = client.upload_file(str(file_path) if file_path is not None else "", folder_id=destination)
         self._audit_safe(actor, "read", "export_document", str(file_path) if file_path is not None else None)
         return result
+
+    # -- Gmail intake (Phase 6) -----------------------------------------
+    def _gmail_directory(self) -> Path:
+        if self._config is not None and hasattr(self._config, "incoming_dir"):
+            return Path(self._config.incoming_dir)
+        return Path(self._data_incoming_dir())
+
+    def _data_incoming_dir(self) -> str:
+        # Fall back to the standard data root when no config was passed.
+        from app.config import get_config
+
+        return str(get_config().incoming_dir)
+
+    @staticmethod
+    def _safe_attachment_name(name: str) -> str:
+        base = Path(name or "attachment").name
+        base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip(".") or "attachment"
+        return base
+
+    def _message_seen(self, connector: str, external_event_id: str) -> bool:
+        with self._session_factory() as session:
+            row = (
+                session.query(AutomationEvent)
+                .filter(AutomationEvent.connector == connector)
+                .filter(AutomationEvent.external_event_id == external_event_id)
+                .first()
+            )
+            return row is not None
+
+    def _claim_message(self, connector: str, external_event_id: str) -> bool:
+        """Insert one event key. Return False when it was already claimed."""
+        now = utcnow()
+        try:
+            with self._session_factory.begin() as session:
+                session.add(
+                    AutomationEvent(
+                        connector=connector,
+                        external_event_id=external_event_id,
+                        first_seen_at=now,
+                        processed_at=None,
+                        event_type="gmail_message",
+                        type="gmail_message",
+                        kind=connector,
+                        detail=None,
+                        message=None,
+                        at=now,
+                        created_at=now,
+                    )
+                )
+        except IntegrityError:
+            return False
+        return True
+
+    def _mark_message_processed(self, connector: str, external_event_id: str) -> None:
+        with self._session_factory.begin() as session:
+            row = (
+                session.query(AutomationEvent)
+                .filter(AutomationEvent.connector == connector)
+                .filter(AutomationEvent.external_event_id == external_event_id)
+                .first()
+            )
+            if row is not None:
+                row.processed_at = utcnow()
+
+    def _client_for(self, connector_id: int | None, client: Any = None) -> Any:
+        if client is not None:
+            return client
+        token = None
+        if connector_id is not None:
+            token = self._kr_get(self._keyring_key(int(connector_id)))
+        if not token:
+            raise ValidationError(strings.t("error_google_not_connected"))
+        return GoogleClient(credentials=token)
+
+    def _resolve_connector_id(self, connector_id: Any) -> int | None:
+        if connector_id is None:
+            return None
+        if hasattr(connector_id, "id"):
+            return int(connector_id.id)
+        return int(connector_id)
+
+    @authorize("manage_connectors")
+    def fetch_gmail_attachments(
+        self,
+        actor: ActorContext,
+        connector_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        """Fetch new Gmail attachments into the incoming folder once per message.
+
+        A message is recorded in automation_events under (connector,
+        external_event_id). A second fetch skips it. Supported attachments are
+        saved in the incoming folder and sent into the document pipeline when
+        an IngestService is wired in.
+        """
+        connector_id = self._resolve_connector_id(
+            connector_id if connector_id is not None else kwargs.get("connector_id")
+        )
+        since = kwargs.get("since") or kwargs.get("since_date")
+        query = kwargs.get("query") or "has:attachment"
+        limit = int(kwargs.get("limit") or kwargs.get("max_results") or 20)
+        client = kwargs.get("client")
+        client = self._client_for(connector_id, client)
+        connector_key = "gmail"
+        directory = self._gmail_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        sleep = self._retry_sleep
+
+        def _list():
+            try:
+                return client.list_messages(query=query, since=since, max_results=limit)
+            except TypeError:
+                return client.list_messages(query=query, max_results=limit)
+
+        try:
+            if sleep is None:
+                messages = call_with_backoff(_list)
+            else:
+                messages = call_with_backoff(_list, sleep=sleep)
+        except Exception as exc:
+            if is_token_expired(exc):
+                raise FolioError(strings.t("error_google_reconnect")) from exc
+            if is_rate_limited(exc):
+                raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
+            raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
+
+        results: list[dict[str, Any]] = []
+        for message in messages:
+            message_id = str(
+                message.get("id") or message.get("message_id") or message.get("external_event_id") or ""
+            )
+            if not message_id:
+                continue
+            key = f"gmail:{message_id}"
+            if self._message_seen(connector_key, key):
+                continue
+            if not self._claim_message(connector_key, key):
+                continue
+            try:
+                detail = client.get_message(message_id)
+            except Exception as exc:
+                if is_token_expired(exc):
+                    raise FolioError(strings.t("error_google_reconnect")) from exc
+                raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
+            attachments = detail.get("attachments", []) if isinstance(detail, dict) else []
+            saved: list[dict[str, Any]] = []
+            for attachment in attachments:
+                filename = self._safe_attachment_name(str(attachment.get("filename") or ""))
+                data = attachment.get("data")
+                if data is None:
+                    continue
+                if isinstance(data, str):
+                    data = data.encode("utf-8")
+                target = directory / filename
+                counter = 2
+                while target.exists():
+                    target = directory / f"{Path(filename).stem}_{counter}{Path(filename).suffix}"
+                    counter += 1
+                target.write_bytes(data)
+                job_id = None
+                if self._ingest is not None and is_supported(target):
+                    try:
+                        job = self._ingest.import_file(actor, str(target), source="gmail")
+                        job_id = job.id
+                    except FolioError:
+                        job_id = None
+                saved.append(
+                    {
+                        "message_id": message_id,
+                        "filename": target.name,
+                        "path": str(target),
+                        "job_id": job_id,
+                    }
+                )
+            self._mark_message_processed(connector_key, key)
+            results.extend(saved)
+        self._audit_safe(actor, "read", "fetch_gmail_attachments", f"connector:{connector_id}")
+        return results
+
+    @authorize("manage_connectors")
+    def fetch_messages(self, actor: ActorContext, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.fetch_gmail_attachments(actor, *args, **kwargs)
+
+    @authorize("manage_connectors")
+    def download_gmail_attachments(self, actor: ActorContext, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.fetch_gmail_attachments(actor, *args, **kwargs)
 
     # -- flexible aliases -------------------------------------------------
     # connect

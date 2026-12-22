@@ -1,4 +1,4 @@
-"""Connectors screen (Phase 6): connect and manage external services."""
+"""Connectors screen (Phase 6): connect, test and fetch Gmail attachments."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.errors import FolioError
 from app.ui.strings import t
 
 logger = logging.getLogger(__name__)
@@ -29,10 +30,15 @@ class ConnectorsScreen(QWidget):
         super().__init__(parent)
         self._connectors = connectors
         self._actor = actor
+        self._items: list[Any] = []
 
         layout = QVBoxLayout(self)
         self.heading = QLabel(t("connectors_heading"))
         layout.addWidget(self.heading)
+
+        self.hint_label = QLabel(t("connectors_connect_hint"))
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
 
         self.list_widget = QListWidget()
         layout.addWidget(self.list_widget)
@@ -50,18 +56,32 @@ class ConnectorsScreen(QWidget):
         self.test_button = QPushButton(t("connectors_test"))
         button_row.addWidget(self.test_button)
 
+        self.fetch_button = QPushButton(t("connectors_fetch"))
+        button_row.addWidget(self.fetch_button)
+
         self.refresh_button = QPushButton(t("connectors_refresh"))
         button_row.addWidget(self.refresh_button)
 
         layout.addLayout(button_row)
 
         self.message_label = QLabel("")
+        self.message_label.setWordWrap(True)
         layout.addWidget(self.message_label)
 
         self.back_button = QPushButton(t("connectors_back"))
         layout.addWidget(self.back_button)
 
         self.back_requested = self.back_button.clicked
+        self.refresh_button.clicked.connect(self.refresh)
+        self.fetch_button.clicked.connect(self.fetch_attachments)
+        self.test_button.clicked.connect(self.test_connection)
+        self.disconnect_button.clicked.connect(self.disconnect_selected)
+
+    def _selected_item(self) -> Any:
+        row = self.list_widget.currentRow()
+        if 0 <= row < len(self._items):
+            return self._items[row]
+        return None
 
     def refresh(self) -> None:
         if self._connectors is None or self._actor is None:
@@ -71,9 +91,68 @@ class ConnectorsScreen(QWidget):
             items = self._connectors.list_connectors(self._actor)
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("Could not load connectors")
-            self.message_label.setText(str(exc))
+            self.message_label.setText(getattr(exc, "message", None) or t("connectors_not_available"))
             return
+        self._items = list(items)
         self.list_widget.clear()
-        for item in items:
-            self.list_widget.addItem(getattr(item, "name", None) or getattr(item, "account_email", "") or str(item))
-        self.message_label.setText(t("connectors_loaded"))
+        for item in self._items:
+            self.list_widget.addItem(
+                getattr(item, "name", None)
+                or getattr(item, "account_email", None)
+                or str(item)
+            )
+        if not self._items:
+            self.message_label.setText(t("connectors_empty"))
+        else:
+            self.message_label.setText(t("connectors_loaded"))
+
+    def fetch_attachments(self) -> None:
+        if self._connectors is None or self._actor is None:
+            self.message_label.setText(t("connectors_not_available"))
+            return
+        item = self._selected_item()
+        connector_id = getattr(item, "id", None) if item is not None else None
+        try:
+            results = self._connectors.fetch_gmail_attachments(
+                self._actor, connector_id
+            )
+        except FolioError as exc:
+            self.message_label.setText(exc.message)
+            return
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Could not fetch Gmail attachments")
+            self.message_label.setText(t("error_google_unreachable"))
+            return
+        self.message_label.setText(t("connectors_fetch_done", count=len(results)))
+
+    def test_connection(self) -> None:
+        if self._connectors is None or self._actor is None:
+            self.message_label.setText(t("connectors_not_available"))
+            return
+        item = self._selected_item()
+        if item is None:
+            self.message_label.setText(t("connectors_select_hint"))
+            return
+        try:
+            ok = self._connectors.test_connection(self._actor, item.id)
+        except Exception:  # noqa: BLE001  # pragma: no cover - defensive
+            self.message_label.setText(t("error_google_unreachable"))
+            return
+        self.message_label.setText(
+            t("connectors_loaded") if ok else t("error_google_reconnect")
+        )
+
+    def disconnect_selected(self) -> None:
+        if self._connectors is None or self._actor is None:
+            self.message_label.setText(t("connectors_not_available"))
+            return
+        item = self._selected_item()
+        if item is None:
+            self.message_label.setText(t("connectors_select_hint"))
+            return
+        try:
+            self._connectors.disconnect(self._actor, item.id)
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
+            self.message_label.setText(getattr(exc, "message", None) or t("connectors_not_available"))
+            return
+        self.refresh()
