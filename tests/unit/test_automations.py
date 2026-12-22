@@ -171,6 +171,67 @@ def test_same_event_key_is_processed_once(context, actor):
     assert len(context.automations.list_runs(actor, info.id)) == 1
 
 
+def test_runner_supports_all_trigger_types_and_dispatches_events(context, actor):
+    runner = context.automation_runner
+    assert set(runner.trigger_types()) == {
+        "schedule",
+        "new_file",
+        "new_email_attachment",
+        "new_form_response",
+    }
+    created = {}
+    for trigger_type in ("new_file", "new_email_attachment", "new_form_response"):
+        created[trigger_type] = context.automations.create_automation(
+            actor,
+            _definition(
+                name=f"On {trigger_type}",
+                trigger={"type": trigger_type},
+                action="notify",
+            ),
+        ).id
+
+    for trigger_type, automation_id in created.items():
+        results = runner.dispatch_trigger(
+            trigger_type, actor=actor, event_key=f"event:{trigger_type}"
+        )
+        assert [r.automation_id for r in results] == [automation_id]
+        assert results[0].status == "success"
+        again = runner.dispatch_trigger(
+            trigger_type, actor=actor, event_key=f"event:{trigger_type}"
+        )
+        assert [r.status for r in again] == ["skipped"]
+        assert len(context.automations.list_runs(actor, automation_id)) == 1
+
+
+def test_event_trigger_automations_are_loaded_without_timer_jobs(context, actor):
+    info = context.automations.create_automation(
+        actor, _definition(trigger={"type": "new_file"}, action="notify")
+    )
+    fake = FakeScheduler()
+    scheduler = AutomationScheduler(context.db.session_factory, context.automation_runner, scheduler=fake)
+    assert scheduler.load() == [info.id]
+    assert fake.jobs == {}
+
+
+def test_scheduler_dispatches_event_triggers(context, actor):
+    info = context.automations.create_automation(
+        actor, _definition(trigger={"type": "new_email_attachment"}, action="notify")
+    )
+    fake = FakeScheduler()
+    scheduler = AutomationScheduler(context.db.session_factory, context.automation_runner, scheduler=fake)
+    results = scheduler.dispatch_trigger("new_email_attachment", event_key="gmail:msg-1")
+    assert [r.automation_id for r in results] == [info.id]
+    assert results[0].status == "success"
+
+
+@pytest.mark.parametrize("action", ["add_label", "create_draft"])
+def test_label_and_draft_actions_raise_phase8_message(context, actor, action):
+    info = context.automations.create_automation(actor, _definition(action=action))
+    result = context.automations.run_automation(actor, info.id)
+    assert result.status == "failed"
+    assert result.error == t("error_automation_phase8_only", action=action)
+
+
 def test_automations_screen_is_wired_into_main_window(qtbot, context, actor, qapp):
     context.theme.apply(qapp)
     window = MainWindow(automations=context.automations, actor=actor)

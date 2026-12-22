@@ -87,8 +87,12 @@ class AutomationScheduler:
             return max(1, int(row.interval_seconds))
         return self._default_interval
 
+    def trigger_type(self, row: Automation) -> str:
+        trigger = self._trigger_info(row)
+        return str(trigger.get("type") or row.trigger or row.trigger_type or "schedule")
+
     def load(self) -> list[int]:
-        """Load enabled schedule automations and return their ids."""
+        """Load enabled automations and add APScheduler jobs for schedules."""
         scheduler = self._ensure_scheduler()
         scheduler.remove_all_jobs()
         self._loaded.clear()
@@ -98,22 +102,23 @@ class AutomationScheduler:
             for row in rows:
                 if not self._is_enabled(row):
                     continue
-                trigger = self._trigger_info(row)
-                kind = trigger.get("type") or row.trigger or row.trigger_type
-                if kind != "schedule":
-                    continue
-                seconds = self.interval_seconds(row)
-                scheduler.add_job(
-                    self._run_job,
-                    "interval",
-                    seconds=seconds,
-                    id=f"automation:{row.id}",
-                    args=[row.id],
-                    replace_existing=True,
-                    max_instances=1,
-                    coalesce=True,
-                )
-                self._loaded[row.id] = {"interval_seconds": seconds}
+                kind = self.trigger_type(row)
+                if kind == "schedule":
+                    seconds = self.interval_seconds(row)
+                    scheduler.add_job(
+                        self._run_job,
+                        "interval",
+                        seconds=seconds,
+                        id=f"automation:{row.id}",
+                        args=[row.id],
+                        replace_existing=True,
+                        max_instances=1,
+                        coalesce=True,
+                    )
+                    self._loaded[row.id] = {"trigger": kind, "interval_seconds": seconds}
+                else:
+                    # Event triggers run through dispatch_trigger, not a timer.
+                    self._loaded[row.id] = {"trigger": kind}
                 loaded.append(row.id)
         return loaded
 
@@ -138,6 +143,25 @@ class AutomationScheduler:
 
     def _run_job(self, automation_id: int) -> RunResult:
         return self._runner.run(automation_id, self._actor, trigger_source="schedule")
+
+    def dispatch_trigger(
+        self,
+        trigger_type: str,
+        *,
+        event_key: str | None = None,
+        connector: str = "automation",
+        payload: dict[str, Any] | None = None,
+        document_id: int | None = None,
+    ) -> list[RunResult]:
+        """Run enabled automations for a non-schedule trigger type."""
+        return self._runner.dispatch_trigger(
+            trigger_type,
+            actor=self._actor,
+            event_key=event_key,
+            connector=connector,
+            payload=payload,
+            document_id=document_id,
+        )
 
     def catch_up(self) -> list[RunResult]:
         """Run at most one missed schedule per enabled automation."""

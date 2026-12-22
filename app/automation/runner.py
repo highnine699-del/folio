@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.automation.actions import ActionContext, get_action, has_action
+from app.automation.schema import TRIGGER_TYPES
 from app.db.models import Automation, AutomationEvent, AutomationRun, utcnow
 from app.errors import FolioError, NotFoundError
 from app.services.audit_service import AuditService
@@ -85,6 +86,58 @@ class AutomationRunner:
 
     def is_running(self, automation_id: int) -> bool:
         return self._lock_for(automation_id).locked()
+
+    # -- trigger types --------------------------------------------------
+    def trigger_types(self) -> tuple[str, ...]:
+        """Return every trigger type the runner accepts."""
+        return TRIGGER_TYPES
+
+    def _row_trigger_type(self, row: Automation) -> str:
+        raw = _load_json(row.trigger_json, None)
+        if isinstance(raw, dict) and raw.get("type"):
+            return str(raw["type"])
+        if isinstance(raw, str) and raw:
+            return raw
+        return str(row.trigger or row.trigger_type or "schedule")
+
+    def dispatch_trigger(
+        self,
+        trigger_type: str,
+        *,
+        actor: Any = None,
+        event_key: str | None = None,
+        connector: str = "automation",
+        payload: dict[str, Any] | None = None,
+        document_id: int | None = None,
+    ) -> list[RunResult]:
+        """Run every enabled automation that listens for this trigger type."""
+        if trigger_type not in TRIGGER_TYPES:
+            raise FolioError(strings.t("error_automation_trigger_unknown", trigger=trigger_type))
+        with self._session_factory() as session:
+            rows = session.query(Automation).order_by(Automation.id).all()
+            matches = [
+                row.id
+                for row in rows
+                if bool(row.enabled if row.enabled is not None else row.is_enabled)
+                and self._row_trigger_type(row) == trigger_type
+            ]
+        results: list[RunResult] = []
+        for automation_id in matches:
+            key = None
+            if event_key is not None:
+                key = f"{event_key}:automation:{automation_id}"
+            results.append(
+                self.run(
+                    automation_id,
+                    actor,
+                    trigger_source=trigger_type,
+                    event_key=key,
+                    connector=connector,
+                    document_id=document_id,
+                    extra=payload,
+                )
+            )
+        return results
 
     # -- event keys -----------------------------------------------------
     def claim_event(self, connector: str, external_event_id: str) -> bool:

@@ -104,13 +104,13 @@ def _action_convert_to_pdf(ctx: ActionContext, params: dict[str, Any]) -> dict[s
 
 
 def _action_add_label(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:
-    # Labels belong to Phase 8. Keep a plain record without calling Google.
-    return {"labelled": False, "label": params.get("label")}
+    # Labels belong to Phase 8. Do not call Google from a Phase 7 run.
+    raise ValidationError(strings.t("error_automation_phase8_only", action="add_label"))
 
 
 def _action_create_draft(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:
     # Drafts belong to Phase 8. Folio never sends mail.
-    return {"draft": False}
+    raise ValidationError(strings.t("error_automation_phase8_only", action="create_draft"))
 
 
 def _action_notify(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:
