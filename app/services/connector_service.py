@@ -26,9 +26,11 @@ from app.connectors.email_rules import (
     classify_with_rules,
     is_automatic_or_newsletter,
     load_email_rules,
+    message_id_header,
     priority_label,
+    reply_references,
     reply_subject,
-    sender_address,
+    reply_target,
 )
 from app.connectors.google import (
     EMAIL_ASSIST_SCOPES,
@@ -1294,9 +1296,10 @@ class ConnectorService:
                 "message": strings.t("gmail_draft_already_exists"),
             }
         body_text = str(kwargs.get("body") or build_reply_draft(detail))
-        to = sender_address(str(detail.get("from") or "")) or str(detail.get("from") or "")
+        to = reply_target(detail)
         subject = reply_subject(str(detail.get("subject") or ""))
-        message_header = detail.get("message_id_header") or None
+        message_header = message_id_header(detail) or None
+        references = reply_references(detail)
         result = self._client_call(
             lambda: client.create_draft(
                 thread_id=detail.get("thread_id"),
@@ -1304,7 +1307,7 @@ class ConnectorService:
                 subject=subject,
                 body=body_text,
                 in_reply_to=message_header,
-                references=message_header,
+                references=references,
             )
         )
         draft_id = None

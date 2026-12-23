@@ -437,6 +437,44 @@ def test_reply_draft_is_short_acknowledgement_with_reply_headers(context, actor)
     assert draft["body"] == email_rules.build_reply_draft(detail)
 
 
+def test_reply_draft_uses_reply_to_and_adds_message_id_to_references(context, actor):
+    _enable(context, actor)
+    detail = _detail(
+        subject="Question about invoice",
+        sender="Ada Lovelace <ada@example.com>",
+        headers={
+            "Reply-To": "Accounts Team <accounts@example.com>",
+            "References": "<older1@example.com> <older2@example.com>",
+            "Message-ID": "<abc@example.com>",
+        },
+        message_id_header="<abc@example.com>",
+    )
+    client = FakeGmailAssist({"m1": detail})
+    result = context.connectors.create_draft(actor, "m1", client=client)
+    assert result["skipped"] is False
+    draft = client.drafts_created[0]
+    assert draft["to"] == "accounts@example.com"
+    assert draft["subject"] == "Re: Question about invoice"
+    assert draft["in_reply_to"] == "<abc@example.com>"
+    assert draft["references"] == (
+        "<older1@example.com> <older2@example.com> <abc@example.com>"
+    )
+
+
+def test_reply_draft_falls_back_to_from_without_reply_to_and_uses_message_id(context, actor):
+    _enable(context, actor)
+    detail = _detail(
+        sender="Ada Lovelace <ada@example.com>",
+        headers={"References": "<old@example.com>"},
+        message_id_header="<new@example.com>",
+    )
+    client = FakeGmailAssist({"m1": detail})
+    context.connectors.create_draft(actor, "m1", client=client)
+    draft = client.drafts_created[0]
+    assert draft["to"] == "ada@example.com"
+    assert draft["references"] == "<old@example.com> <new@example.com>"
+
+
 def test_real_create_draft_sets_thread_id_subject_and_reply_headers():
     import base64
     from email import message_from_bytes

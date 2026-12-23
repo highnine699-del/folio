@@ -81,6 +81,49 @@ def sender_address(from_header: str) -> str:
     return text.strip()
 
 
+def header_value(detail: dict[str, Any], name: str) -> str:
+    """Return one message header value by case-insensitive name."""
+    headers = detail.get("headers") or {}
+    wanted = str(name or "").strip().lower()
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).strip().lower() == wanted and value is not None:
+                text = str(value).strip()
+                if text:
+                    return text
+    return ""
+
+
+def reply_target(detail: dict[str, Any]) -> str:
+    """Return the address a reply goes to: Reply-To when present, else From."""
+    header = header_value(detail, "reply-to")
+    if header:
+        return sender_address(header) or header.strip()
+    sender = str(detail.get("from") or "").strip()
+    return sender_address(sender) or sender
+
+
+def message_id_header(detail: dict[str, Any]) -> str:
+    """Return the Message-ID header value, or empty text."""
+    header = header_value(detail, "message-id")
+    if header:
+        return header
+    return str(detail.get("message_id_header") or "").strip()
+
+
+def reply_references(detail: dict[str, Any]) -> str | None:
+    """Existing References plus the message's Message-ID, space separated."""
+    parts: list[str] = []
+    existing = header_value(detail, "references") or str(detail.get("references") or "")
+    for token in existing.split():
+        if token and token not in parts:
+            parts.append(token)
+    message_id = message_id_header(detail)
+    if message_id and message_id not in parts:
+        parts.append(message_id)
+    return " ".join(parts) or None
+
+
 def is_automatic_or_newsletter(detail: dict[str, Any], own_email: str | None = None) -> bool:
     """True for automatic messages, newsletters and the user's own messages."""
     headers = {

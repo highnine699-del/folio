@@ -553,6 +553,49 @@ def test_attachment_filter_skips_inline_logo_and_keeps_real_pdf(context, actor, 
     assert (incoming / "real-letter.pdf").exists()
 
 
+def test_attachment_filter_never_skips_pdf_for_inline_or_content_id(context, actor, tmp_path):
+    from file_factory import make_pdf
+
+    source = make_pdf(tmp_path / "inline-letter.pdf", pages=1)
+    data = source.read_bytes()
+    client = FakeGmailClient(
+        [{"id": "msg-pdf-inline"}],
+        {
+            "msg-pdf-inline": {
+                "attachments": [
+                    {
+                        "filename": "inline-letter.pdf",
+                        "mime_type": "application/pdf",
+                        "content_id": "<letter@example.com>",
+                        "disposition": "inline; filename=inline-letter.pdf",
+                        "size": len(data),
+                        "data": data,
+                    },
+                    {
+                        "filename": "cid-letter.pdf",
+                        "mime_type": "application/pdf",
+                        "content_id": "<letter2@example.com>",
+                        "disposition": "",
+                        "size": len(data),
+                        "data": data,
+                    },
+                ]
+            }
+        },
+    )
+    results = context.connectors.fetch_gmail_attachments(
+        actor, client=client, since="2026/12/01"
+    )
+    assert [item["filename"] for item in results] == [
+        "inline-letter.pdf",
+        "cid-letter.pdf",
+    ]
+    assert results.skipped == 0
+    incoming = tmp_path / "folio-data" / "incoming"
+    assert (incoming / "inline-letter.pdf").exists()
+    assert (incoming / "cid-letter.pdf").exists()
+
+
 def test_attachment_filter_keeps_pdf_with_content_id_and_attachment_disposition(
     context, actor, tmp_path
 ):

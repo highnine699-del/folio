@@ -142,10 +142,13 @@ def attachment_skip_reason(attachment: dict[str, Any]) -> str | None:
     content_id = str(attachment.get("content_id") or "").strip()
     disposition = str(attachment.get("disposition") or "").lower()
     suffix = Path(str(attachment.get("filename") or "")).suffix.lower()
-    if "inline" in disposition:
-        return "inline"
-    if suffix in IMAGE_ATTACHMENT_EXTENSIONS and content_id and "attachment" not in disposition:
-        return "inline"
+    # The inline rules apply to images only. A PDF is never skipped because
+    # it is marked inline or because it has a Content-ID.
+    if suffix in IMAGE_ATTACHMENT_EXTENSIONS:
+        if "inline" in disposition:
+            return "inline"
+        if content_id and "attachment" not in disposition:
+            return "inline"
     if suffix not in SUPPORTED_ATTACHMENT_EXTENSIONS:
         return "type"
     data = attachment.get("data")
