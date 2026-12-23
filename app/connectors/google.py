@@ -136,14 +136,16 @@ def _part_headers(part: dict[str, Any]) -> dict[str, str]:
 def attachment_skip_reason(attachment: dict[str, Any]) -> str | None:
     """Return why an attachment must be skipped, or None to import it.
 
-    Skips inline images (Content-ID or inline disposition), files outside
-    PDF, JPG, PNG and TIFF, and images smaller than 20 KB.
+    Skips inline images, files outside PDF, JPG, PNG and TIFF, and images
+    smaller than 20 KB. A PDF is never skipped because of a Content-ID.
     """
     content_id = str(attachment.get("content_id") or "").strip()
     disposition = str(attachment.get("disposition") or "").lower()
-    if content_id or "inline" in disposition:
-        return "inline"
     suffix = Path(str(attachment.get("filename") or "")).suffix.lower()
+    if "inline" in disposition:
+        return "inline"
+    if suffix in IMAGE_ATTACHMENT_EXTENSIONS and content_id and "attachment" not in disposition:
+        return "inline"
     if suffix not in SUPPORTED_ATTACHMENT_EXTENSIONS:
         return "type"
     data = attachment.get("data")

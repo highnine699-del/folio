@@ -553,6 +553,117 @@ def test_attachment_filter_skips_inline_logo_and_keeps_real_pdf(context, actor, 
     assert (incoming / "real-letter.pdf").exists()
 
 
+def test_attachment_filter_keeps_pdf_with_content_id_and_attachment_disposition(
+    context, actor, tmp_path
+):
+    from file_factory import make_png
+
+    source = make_pdf(tmp_path / "letter.pdf", pages=1)
+    logo = make_png(tmp_path / "logo.png").read_bytes()
+    client = FakeGmailClient(
+        [{"id": "msg-pdf"}],
+        {
+            "msg-pdf": {
+                "attachments": [
+                    {
+                        "filename": "real-letter.pdf",
+                        "mime_type": "application/pdf",
+                        "content_id": "<letter@example.com>",
+                        "disposition": "attachment; filename=real-letter.pdf",
+                        "size": source.stat().st_size,
+                        "data": source.read_bytes(),
+                    },
+                    {
+                        "filename": "inline-logo.png",
+                        "mime_type": "image/png",
+                        "content_id": "<logo@example.com>",
+                        "disposition": "inline; filename=inline-logo.png",
+                        "size": len(logo),
+                        "data": logo,
+                    },
+                ]
+            }
+        },
+    )
+    results = context.connectors.fetch_gmail_attachments(
+        actor, client=client, since="2026/12/01"
+    )
+    assert [item["filename"] for item in results] == ["real-letter.pdf"]
+    assert results.skipped == 1
+    assert results.message == strings.t("gmail_attachments_skipped", count=1)
+    incoming = tmp_path / "folio-data" / "incoming"
+    assert (incoming / "real-letter.pdf").exists()
+    assert not (incoming / "inline-logo.png").exists()
+
+
+def test_attachment_filter_skips_image_with_content_id_and_no_attachment_disposition(
+    context, actor, tmp_path
+):
+    from file_factory import make_png
+
+    logo = make_png(tmp_path / "logo.png").read_bytes()
+    client = FakeGmailClient(
+        [{"id": "msg-cid"}],
+        {
+            "msg-cid": {
+                "attachments": [
+                    {
+                        "filename": "signature-logo.png",
+                        "mime_type": "image/png",
+                        "content_id": "<logo@example.com>",
+                        "disposition": "",
+                        "size": len(logo),
+                        "data": logo,
+                    }
+                ]
+            }
+        },
+    )
+    results = context.connectors.fetch_gmail_attachments(
+        actor, client=client, since="2026/12/01"
+    )
+    assert results == []
+    assert results.skipped == 1
+
+
+def test_page_token_is_discarded_when_query_changes(context, actor):
+    total = 150
+    messages = [{"id": f"m{i}"} for i in range(total)]
+    details = {f"m{i}": {"attachments": []} for i in range(total)}
+    first = FakeGmailClient(messages, details, page_size=100)
+    partial = context.connectors.fetch_gmail_attachments(
+        actor, client=first, since="2026/12/01", max_pages=1
+    )
+    assert partial.partial is True
+    assert context.connectors._gmail_page_token() == "100"
+
+    changed = FakeGmailClient(messages, details, page_size=100)
+    context.connectors.fetch_gmail_attachments(
+        actor, client=changed, query="from:ada@example.com", since="2026/12/01"
+    )
+    assert changed.list_requests[0]["page_token"] is None
+    assert changed.list_requests[0]["query"] == "has:attachment from:ada@example.com"
+
+
+def test_page_token_is_discarded_when_since_changes(context, actor):
+    total = 150
+    messages = [{"id": f"m{i}"} for i in range(total)]
+    details = {f"m{i}": {"attachments": []} for i in range(total)}
+    first = FakeGmailClient(messages, details, page_size=100)
+    partial = context.connectors.fetch_gmail_attachments(
+        actor, client=first, since="2026/12/01", max_pages=1
+    )
+    assert partial.partial is True
+    assert context.connectors._gmail_page_token() == "100"
+
+    changed = FakeGmailClient(messages, details, page_size=100)
+    context.connectors.fetch_gmail_attachments(
+        actor, client=changed, since="2026/12/02"
+    )
+    assert changed.list_requests[0]["page_token"] is None
+    assert changed.list_requests[0]["since"] == "2026/12/02"
+
+
 def test_attachment_filter_skips_small_images_and_unsupported_types(context, actor, tmp_path):
     import os
 

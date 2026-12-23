@@ -85,7 +85,16 @@ class FakeGmailAssist:
         )
         return {"id": message_id}
 
-    def create_draft(self, thread_id=None, to="", subject="", body="", **_kwargs):
+    def create_draft(
+        self,
+        thread_id=None,
+        to="",
+        subject="",
+        body="",
+        in_reply_to=None,
+        references=None,
+        **_kwargs,
+    ):
         self.calls.append(("create_draft", thread_id))
         draft = {
             "id": f"draft-{len(self.drafts_created) + 1}",
@@ -93,6 +102,8 @@ class FakeGmailAssist:
             "to": to,
             "subject": subject,
             "body": body,
+            "in_reply_to": in_reply_to,
+            "references": references,
         }
         self.drafts_created.append(draft)
         return {"id": draft["id"], "message": {"id": "msg-draft", "threadId": thread_id}}
@@ -404,6 +415,74 @@ def test_draft_requires_email_assist_enabled(context, actor):
     with pytest.raises(ValidationError) as exc:
         context.connectors.create_draft(actor, "m1", client=client)
     assert exc.value.message == strings.t("error_email_assist_disabled")
+
+
+def test_reply_draft_is_short_acknowledgement_with_reply_headers(context, actor):
+    _enable(context, actor)
+    detail = _detail(
+        subject="Question about invoice",
+        body="ORIGINAL-SECRET-BODY",
+        message_id_header="<abc@example.com>",
+    )
+    client = FakeGmailAssist({"m1": detail})
+    result = context.connectors.create_draft(actor, "m1", client=client)
+    assert result["skipped"] is False
+    draft = client.drafts_created[0]
+    assert draft["thread_id"] == "thread-1"
+    assert draft["subject"] == "Re: Question about invoice"
+    assert draft["in_reply_to"] == "<abc@example.com>"
+    assert draft["references"] == "<abc@example.com>"
+    assert "ORIGINAL-SECRET-BODY" not in draft["body"]
+    assert "Thank you for your email" in draft["body"]
+    assert draft["body"] == email_rules.build_reply_draft(detail)
+
+
+def test_real_create_draft_sets_thread_id_subject_and_reply_headers():
+    import base64
+    from email import message_from_bytes
+    from email.policy import default
+
+    captured = {}
+
+    class Execute:
+        def __init__(self, data):
+            self.data = data
+
+        def execute(self):
+            return self.data
+
+    class Drafts:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return Execute({"id": "draft-1"})
+
+    class Users:
+        def drafts(self):
+            return Drafts()
+
+    class Service:
+        def users(self):
+            return Users()
+
+    client = GoogleClient(service=Service())
+    result = client.create_draft(
+        thread_id="thread-9",
+        to="ada@example.com",
+        subject="Re: Hello",
+        body="Short acknowledgement.\n",
+        in_reply_to="<mid@example.com>",
+        references="<mid@example.com>",
+    )
+    assert result["id"] == "draft-1"
+    message = captured["body"]["message"]
+    assert message["threadId"] == "thread-9"
+    raw = base64.urlsafe_b64decode(message["raw"] + "==")
+    parsed = message_from_bytes(raw, policy=default)
+    assert parsed["To"] == "ada@example.com"
+    assert parsed["Subject"] == "Re: Hello"
+    assert parsed["In-Reply-To"] == "<mid@example.com>"
+    assert parsed["References"] == "<mid@example.com>"
+    assert "Short acknowledgement." in parsed.get_content()
 
 
 # -- scope upgrade and reconnect -----------------------------------------

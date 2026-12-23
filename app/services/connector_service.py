@@ -59,6 +59,7 @@ KEYRING_SERVICE = "folio"
 DEFAULT_KEYRING_SERVICE = KEYRING_SERVICE
 GMAIL_PAGE_TOKEN_KEY = "gmail_page_token"
 GMAIL_PAGE_SINCE_KEY = "gmail_page_since"
+GMAIL_PAGE_QUERY_KEY = "gmail_page_query"
 EMAIL_ASSIST_ENABLED_KEY = "email_assist_enabled"
 EMAIL_ASSIST_ALLOW_AI_KEY = "email_assist_allow_ai"
 EMAIL_ASSIST_ALLOW_AI_ALIAS = "allow_ai_read_emails"
@@ -675,9 +676,18 @@ class ConnectorService:
         ).get(GMAIL_PAGE_SINCE_KEY, "")
         return value or None
 
-    def _store_paging_state(self, page_token: str | None, since: str | None) -> None:
+    def _gmail_saved_query(self) -> str | None:
+        value = self._setting_get(GMAIL_PAGE_QUERY_KEY, "") or (
+            getattr(self, "_settings_cache", {}) or {}
+        ).get(GMAIL_PAGE_QUERY_KEY, "")
+        return value or None
+
+    def _store_paging_state(
+        self, page_token: str | None, since: str | None, query: str | None = None
+    ) -> None:
         self._setting_set(GMAIL_PAGE_TOKEN_KEY, page_token or "")
         self._setting_set(GMAIL_PAGE_SINCE_KEY, since or "")
+        self._setting_set(GMAIL_PAGE_QUERY_KEY, query or "")
 
     def _resolve_connector_id(self, connector_id: Any) -> int | None:
         if connector_id is None:
@@ -706,14 +716,25 @@ class ConnectorService:
         )
         since = kwargs.get("since") or kwargs.get("since_date")
         query = kwargs.get("query") or "has:attachment"
-        page_token = kwargs.get("page_token") or self._gmail_page_token()
-        if since is None and page_token:
-            since = self._gmail_saved_since()
-        if since is None and not self._gmail_events_exist():
+        query, since = normalize_gmail_query(query, since)
+        saved_token = self._gmail_page_token()
+        saved_since = self._gmail_saved_since()
+        saved_query = self._gmail_saved_query()
+        if saved_token and saved_query is not None and saved_query != query:
+            # The query changed, so the saved page token no longer applies.
+            saved_token = None
+            saved_since = None
+        elif saved_token and since is not None and saved_since and since != saved_since:
+            # The start date changed, so the saved page token no longer applies.
+            saved_token = None
+            saved_since = None
+        if saved_token and since is None:
+            since = saved_since
+        page_token = kwargs.get("page_token") or saved_token
+        if since is None and page_token is None and not self._gmail_events_exist():
             since = (date.today() - timedelta(days=GMAIL_DEFAULT_SINCE_DAYS)).strftime(
                 "%Y/%m/%d"
             )
-        query, since = normalize_gmail_query(query, since)
         limit = int(kwargs.get("limit") or kwargs.get("max_results") or GMAIL_PAGE_SIZE)
         max_pages = int(kwargs.get("max_pages") or GMAIL_MAX_LIST_PAGES)
         client = kwargs.get("client")
@@ -757,9 +778,11 @@ class ConnectorService:
 
         partial = bool(getattr(client, "last_partial", False))
         if partial:
-            self._store_paging_state(getattr(client, "last_page_token", None), since)
+            self._store_paging_state(
+                getattr(client, "last_page_token", None), since, query
+            )
         else:
-            self._store_paging_state(None, None)
+            self._store_paging_state(None, None, None)
 
         results: list[dict[str, Any]] = []
         skipped_total = 0
