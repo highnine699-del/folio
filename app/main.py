@@ -14,6 +14,7 @@ from app.db.session import Database, open_database
 from app.logging_setup import setup_logging
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.archive_service import ArchiveService
+from app.services.assistant_service import AssistantService
 from app.services.audit_service import AuditService
 from app.services.automation_service import AutomationService
 from app.services.connector_service import ConnectorService
@@ -49,6 +50,7 @@ class AppContext:
     search: SearchService
     letters: LetterService
     connectors: ConnectorService
+    assistant: AssistantService
     automations: AutomationService
     runner: JobRunner
     tasks: BackgroundTasks
@@ -85,6 +87,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     search = SearchService(factory, config, settings, audit)
     letters = LetterService(factory, config, audit)
     connectors = ConnectorService(factory, config, settings, audit, ingest=ingest)
+    assistant = AssistantService(factory, config, settings, audit)
     automation_runner = AutomationRunner(
         factory,
         actor=SYSTEM_ACTOR,
@@ -125,6 +128,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         search=search,
         letters=letters,
         connectors=connectors,
+        assistant=assistant,
         automations=automations,
         runner=runner,
         tasks=tasks,
@@ -139,6 +143,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     context.google = connectors
     context.email_assist = connectors
     context.email = connectors
+    context.ask = assistant
     context.automation = automations
     context.automations = automations
     return context
@@ -166,6 +171,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         connectors=context.connectors,
         automations=context.automations,
         email_assist=context.email_assist,
+        assistant=context.assistant,
     )
     windows.append(main_window)
     main_window.show()

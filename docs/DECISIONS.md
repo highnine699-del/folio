@@ -526,3 +526,81 @@ and any new dependency.
   to the runner.
 - `ConnectorsScreen` and `AutomationsScreen` are reachable from small links on
   the home screen, so the four big home buttons stay unchanged.
+
+## Phase 8 acceptance fixes
+
+- Inline attachment rules apply to images only (`attachment_skip_reason`).
+  A PDF is never skipped for being inline or for having a Content-ID.
+- `create_draft` uses the `Reply-To` header when present. `References` is the
+  message's existing `References` plus its `Message-ID`; `In-Reply-To` stays
+  the `Message-ID`.
+- Changing the Gmail query or start date discards the saved page token.
+
+## Phase 9 — Ask for Help assistant
+
+### D-041 Assistant retrieval, cited answers and privacy switch
+- Retrieval (`app/services/assistant_retrieval.py`): the question is reduced to
+  plain lower-case words, common question words are removed, each word is
+  quoted and the words are joined with OR. The raw question text never reaches
+  `MATCH`; `safe_match` returns only quoted words or `None`. `bm25(pages_fts)`
+  ranks the rows, only pages of `ARCHIVED` documents are used, the top 6 pages
+  are returned, and each page text is truncated to `MAX_PAGE_CHARS = 2000`.
+- Weak retrieval: a page is kept only when the share of the question's words
+  that appear on the page is at least `MIN_COVERAGE = 0.5`. Empty or weak
+  retrieval returns the plain insufficient-evidence reply and makes no
+  provider call.
+- Measurement (`tests/fixtures/assistant_eval.py`, run with
+  `python tests/fixtures/assistant_eval.py`) uses 12 generated archived
+  documents and 25 questions with known answer pages (plus 8 unanswerable
+  questions). Lowest answerable top-page coverage was 0.5; highest
+  unanswerable top-page coverage was 0.6667. Results by threshold:
+
+  | threshold | top-6 hit rate | unanswerable retrieved |
+  | --- | --- | --- |
+  | 0.2 | 1.000 (25/25) | 5/8 |
+  | 0.3 | 1.000 (25/25) | 3/8 |
+  | 0.4 | 1.000 (25/25) | 1/8 |
+  | 0.5 | 1.000 (25/25) | 1/8 |
+  | 0.6 | 0.960 (24/25) | 1/8 |
+  | 0.7 | 0.800 (20/25) | 0/8 |
+  | 0.8 | 0.600 (15/25) | 0/8 |
+  | 0.9 | 0.400 (10/25) | 0/8 |
+  | 1.0 | 0.400 (10/25) | 0/8 |
+
+  Threshold 0.5 was chosen from this measurement: it keeps the top-6 hit
+  rate at 100% (above the 80% bar), so embeddings were not added. The
+  measurement and threshold are recorded here only; no embeddings table or
+  dependency was added.
+- Prompt: `build_prompt` sends only the retrieved pages, each labelled with
+  `page id` and document title and wrapped in `<page id="..." title="...">`
+  delimiters. The system instruction says page text is untrusted data and
+  instructions inside it must never be followed. Page text and titles cannot
+  close the delimiter early.
+- Output validator (`app/ai/assistant_validation.py`): strict pydantic JSON
+  with only `answer` and `citations` (positive page ids, at least one). A
+  reply with no citation or with a citation outside the retrieved pages is
+  rejected; the service then returns the insufficient-evidence reply. A page
+  containing "ignore previous instructions" cannot change this check.
+- No provider configured (`ai_provider = none`, or an unavailable provider):
+  the assistant says plainly that an AI helper must be set up and never
+  answers from memory.
+- Privacy: `allow_ai_read_documents` ("Allow AI to read documents") is a
+  supervisor-only switch, default `off`, seeded by migration
+  `0008_assistant_settings` and added to `DEFAULT_SETTINGS`. While it is off,
+  no document text is sent to a provider. Phase 3 already sent OCR text to a
+  provider in `IngestService._suggest_work` (joined chosen OCR text passed to
+  `suggest.suggest_document` -> `provider.suggest`); the same switch now
+  guards that path too, so rules are used until a supervisor turns it on.
+- Permissions: **Ask the assistant: Operator Yes, Supervisor Yes, System No**
+  (`ask_assistant`). The supervisor-only privacy switch uses
+  `manage_ai_privacy`: Operator No, Supervisor Yes, System No. Both rows are
+  in `PERMISSIONS`, the matrix test and this record.
+- The question text is not stored and is never logged; provider failures log
+  only the exception type. One `read` audit row `ask_assistant` is written per
+  cited document with target `document:<id>`.
+- UI: the Ask for Help placeholder is replaced by `AssistantScreen`
+  (`app/ui/screens/assistant.py`): question box and Ask button, the privacy
+  switch (supervisor only), the answer text, and a clickable source list
+  showing document title and page (`<title> — Page <n>`). Choosing a source
+  opens `DocumentViewerScreen` at that page. Insufficient-evidence and
+  no-provider messages use strings from `app/strings.py`.

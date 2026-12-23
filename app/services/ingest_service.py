@@ -803,7 +803,15 @@ class IngestService:
         text = "\n".join(parts)
 
         provider_name = "none"
+        allow_documents_ai = False
         if self._settings is not None:
+            try:
+                allow_documents_ai = self._settings.get_bool(
+                    SYSTEM_ACTOR, "allow_ai_read_documents"
+                )
+            except FolioError:
+                allow_documents_ai = False
+        if allow_documents_ai and self._settings is not None:
             try:
                 provider_name = self._settings.get(SYSTEM_ACTOR, "ai_provider")
             except FolioError:

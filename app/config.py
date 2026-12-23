@@ -24,6 +24,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "ai_provider": "none",
     "email_assist_enabled": "off",
     "email_assist_allow_ai": "off",
+    "allow_ai_read_documents": "off",
     "lock_after_minutes": "15",
     "pin_max_attempts": "5",
     "pin_lockout_minutes": "10",

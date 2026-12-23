@@ -44,18 +44,16 @@ def test_scan_button_opens_the_scan_screen_and_returns_home(qtbot):
     assert window.current_screen() is window.home
 
 
-def test_each_other_home_button_opens_a_placeholder_and_returns_home(qtbot):
+def test_ask_home_button_opens_the_assistant_and_returns_home(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
     window.show()
-    for key in ("ask",):
-        qtbot.mouseClick(window.home.buttons[key], Qt.MouseButton.LeftButton)
-        placeholder = window.placeholders[key]
-        assert window.current_screen() is placeholder
-        assert placeholder.title_label.text() == t(f"placeholder_{key}_title")
-        assert t("placeholder_body") in placeholder.body_label.text()
-        qtbot.mouseClick(placeholder.back_button, Qt.MouseButton.LeftButton)
-        assert window.current_screen() is window.home
+    qtbot.mouseClick(window.home.buttons["ask"], Qt.MouseButton.LeftButton)
+    assert window.current_screen() is window.assistant
+    assert window.assistant.heading.text() == t("assistant_heading")
+    assert window.assistant.question_input.placeholderText() == t("assistant_placeholder")
+    qtbot.mouseClick(window.assistant.back_button, Qt.MouseButton.LeftButton)
+    assert window.current_screen() is window.home
 
 
 # -- theme and font size -------------------------------------------------

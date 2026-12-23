@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
+from app.ui.screens.assistant import AssistantScreen
 from app.ui.screens.automations import AutomationsScreen
 from app.ui.screens.connectors import ConnectorsScreen
 from app.ui.screens.email_assist import EmailAssistScreen
@@ -20,9 +21,7 @@ from app.ui.screens.scan import ScanScreen
 from app.ui.screens.viewer import DocumentViewerScreen
 from app.ui.strings import t
 
-PLACEHOLDER_TITLES: dict[str, str] = {
-    "ask": "placeholder_ask_title",
-}
+PLACEHOLDER_TITLES: dict[str, str] = {}
 
 
 class MainWindow(QMainWindow):
@@ -42,6 +41,7 @@ class MainWindow(QMainWindow):
         connectors: Any = None,
         automations: Any = None,
         email_assist: Any = None,
+        assistant: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -53,6 +53,7 @@ class MainWindow(QMainWindow):
         self._connectors_service = connectors
         self._automations_service = automations
         self._email_assist_service = email_assist or connectors
+        self._assistant_service = assistant
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -100,6 +101,11 @@ class MainWindow(QMainWindow):
         )
         self.stack.addWidget(self.email_assist)
 
+        self.assistant = AssistantScreen(assistant=assistant, actor=actor)
+        self.assistant.back_requested.connect(self.go_home)
+        self.assistant.open_document.connect(self.open_viewer)
+        self.stack.addWidget(self.assistant)
+
         self.automations = AutomationsScreen(automations=automations, actor=actor)
         if hasattr(self.automations, "back_requested"):
             self.automations.back_requested.connect(self.go_home)
@@ -132,6 +138,10 @@ class MainWindow(QMainWindow):
             return
         if key == "email_assist":
             self.open_email_assist()
+            return
+        if key == "ask":
+            self.stack.setCurrentWidget(self.assistant)
+            self.assistant.refresh()
             return
         if key == "automations":
             self.stack.setCurrentWidget(self.automations)

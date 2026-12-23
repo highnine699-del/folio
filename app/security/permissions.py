@@ -51,6 +51,9 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     "manage_connectors": _row(False, True, False),
     # Phase 8: Email Assist priority labels and draft replies.
     "prioritise_email": _row(False, True, True),
+    # Phase 9: Ask for Help assistant and its document privacy switch.
+    "ask_assistant": _row(True, True, False),
+    "manage_ai_privacy": _row(False, True, False),
     "manage_automations": _row(False, True, False),
     "view_automation_runs": _row(True, True, False),
     "run_automations": _row(False, True, True),
