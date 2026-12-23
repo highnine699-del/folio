@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
+from datetime import date, datetime
+from email.message import EmailMessage
+from pathlib import Path
 from typing import Any
 
 from app import strings
@@ -24,7 +28,20 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 GMAIL_INTAKE_SCOPES = [GMAIL_READONLY_SCOPE]
+# Phase 8: requested only when a supervisor turns on Email Assist.
+EMAIL_ASSIST_SCOPES = [GMAIL_MODIFY_SCOPE]
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+GMAIL_MAX_LIST_PAGES = 50
+GMAIL_PAGE_SIZE = 100
+GMAIL_DEFAULT_SINCE_DAYS = 30
+FOLIO_LABELS = ("Folio/High", "Folio/Normal", "Folio/Low")
+FOLIO_LABEL_PREFIX = "Folio/"
+SUPPORTED_ATTACHMENT_EXTENSIONS = frozenset({".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+IMAGE_ATTACHMENT_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+MIN_IMAGE_ATTACHMENT_BYTES = 20 * 1024
+_HAS_ATTACHMENT_RE = re.compile(r"(?:^|\s)has:attachment(?=\s|$)", re.IGNORECASE)
+_DATE_RE = re.compile(r"^\d{4}/\d{2}/\d{2}$")
+_EPOCH_RE = re.compile(r"^\d+$")
 
 ALLOWED_GOOGLE_METHODS = frozenset(
     {
@@ -36,7 +53,11 @@ ALLOWED_GOOGLE_METHODS = frozenset(
         "get_message",
         "download_attachment",
         "list_folders",
+        # Phase 8 additions: labels.list, labels.create, messages.modify,
+        # drafts.create. No send method exists anywhere in the wrapper.
+        "list_labels",
         "create_label",
+        "modify_message",
         "create_draft",
     }
 )
@@ -101,6 +122,78 @@ def _collect_parts(part: dict[str, Any]):
         yield from _collect_parts(child)
 
 
+def _part_headers(part: dict[str, Any]) -> dict[str, str]:
+    """Return lower-case header names mapped to their value."""
+    headers: dict[str, str] = {}
+    for header in part.get("headers") or []:
+        if isinstance(header, dict):
+            name = str(header.get("name", "")).lower()
+            if name:
+                headers[name] = str(header.get("value", ""))
+    return headers
+
+
+def attachment_skip_reason(attachment: dict[str, Any]) -> str | None:
+    """Return why an attachment must be skipped, or None to import it.
+
+    Skips inline images (Content-ID or inline disposition), files outside
+    PDF, JPG, PNG and TIFF, and images smaller than 20 KB.
+    """
+    content_id = str(attachment.get("content_id") or "").strip()
+    disposition = str(attachment.get("disposition") or "").lower()
+    if content_id or "inline" in disposition:
+        return "inline"
+    suffix = Path(str(attachment.get("filename") or "")).suffix.lower()
+    if suffix not in SUPPORTED_ATTACHMENT_EXTENSIONS:
+        return "type"
+    data = attachment.get("data")
+    if data is None or len(data) == 0:
+        return "empty"
+    size = int(attachment.get("size") or len(data))
+    if suffix in IMAGE_ATTACHMENT_EXTENSIONS and size < MIN_IMAGE_ATTACHMENT_BYTES:
+        return "small_image"
+    return None
+
+
+def normalize_gmail_since(value: Any) -> str | None:
+    """Return a Gmail ``after:`` value as YYYY/MM/DD or epoch seconds."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise GoogleClientError(strings.t("error_gmail_since_invalid"))
+    if isinstance(value, datetime):
+        return value.date().strftime("%Y/%m/%d")
+    if isinstance(value, date):
+        return value.strftime("%Y/%m/%d")
+    text = str(value).strip()
+    if not text:
+        return None
+    if _EPOCH_RE.fullmatch(text):
+        return text
+    if _DATE_RE.fullmatch(text):
+        try:
+            datetime.strptime(text, "%Y/%m/%d")
+        except ValueError as exc:
+            raise GoogleClientError(strings.t("error_gmail_since_invalid")) from exc
+        return text
+    raise GoogleClientError(strings.t("error_gmail_since_invalid"))
+
+
+def normalize_gmail_query(query: Any, since: Any = None) -> tuple[str, str | None]:
+    """Ensure the query has ``has:attachment`` and a valid ``since`` value."""
+    q = str(query or "").strip()
+    if not _HAS_ATTACHMENT_RE.search(q):
+        q = f"has:attachment {q}".strip()
+    return q, normalize_gmail_since(since)
+
+
+def build_gmail_query(query: Any, since: Any = None) -> str:
+    """Return the exact Gmail ``q`` string for a message list call."""
+    q, normalized_since = normalize_gmail_query(query, since)
+    if normalized_since:
+        q = f"{q} after:{normalized_since}".strip()
+    return q
+
 class GoogleClient:
     """Small allowlist wrapper around the Google API clients.
 
@@ -124,25 +217,71 @@ class GoogleClient:
 
     # -- Gmail read-only operations -------------------------------------
     def list_messages(
-        self, query: str = "", since: str | None = None, max_results: int = 20
+        self,
+        query: str = "",
+        since: Any = None,
+        max_results: int = GMAIL_PAGE_SIZE,
+        max_pages: int = GMAIL_MAX_LIST_PAGES,
+        page_token: str | None = None,
+        stop_when_seen: Any = None,
+        ensure_attachment: bool = True,
     ) -> list[dict[str, Any]]:
-        """List Gmail messages that match a query and optional received date."""
-        if since:
-            query = f"{query} after:{since}".strip()
+        """List Gmail messages, page by page, up to a safety cap.
+
+        When the page cap is hit, the messages collected so far are returned
+        and ``last_partial`` is set with ``last_page_token`` for the next run.
+        A page where every message is already seen stops listing early.
+        """
         if self._service is None:
-            return []
-        result = call_with_backoff(
-            self._service.users()
-            .messages()
-            .list(userId="me", q=query or None, maxResults=max_results)
-            .execute
-        )
-        return list(result.get("messages", []))
+            raise GoogleClientError(strings.t("error_google_not_connected"))
+        if ensure_attachment:
+            q, normalized_since = normalize_gmail_query(query, since)
+            q_string = build_gmail_query(q, normalized_since)
+        else:
+            normalized_since = normalize_gmail_since(since)
+            q_string = str(query or "").strip()
+            if normalized_since:
+                q_string = f"{q_string} after:{normalized_since}".strip()
+        page_size = min(max(int(max_results or GMAIL_PAGE_SIZE), 1), 500)
+        messages: list[dict[str, Any]] = []
+        token: str | None = page_token or None
+        pages = 0
+        self.last_partial = False
+        self.last_page_token = None
+        while True:
+            pages += 1
+            request: dict[str, Any] = {
+                "userId": "me",
+                "q": q_string,
+                "maxResults": page_size,
+            }
+            if token:
+                request["pageToken"] = token
+            result = call_with_backoff(
+                self._service.users().messages().list(**request).execute
+            )
+            page_messages = list(result.get("messages", []) or [])
+            next_token = result.get("nextPageToken")
+            if stop_when_seen is not None and page_messages and all(
+                bool(str(m.get("id") or m.get("message_id") or ""))
+                and bool(stop_when_seen(str(m.get("id") or m.get("message_id") or "")))
+                for m in page_messages
+            ):
+                break
+            messages.extend(page_messages)
+            token = next_token
+            if not token:
+                break
+            if pages >= max_pages:
+                self.last_partial = True
+                self.last_page_token = token
+                break
+        return messages
 
     def get_message(self, message_id: str) -> dict[str, Any]:
-        """Read one Gmail message and return its attachments as bytes."""
+        """Read one Gmail message, headers, body text and attachments."""
         if self._service is None:
-            return {"id": message_id, "attachments": []}
+            raise GoogleClientError(strings.t("error_google_not_connected"))
         raw = call_with_backoff(
             self._service.users()
             .messages()
@@ -150,15 +289,19 @@ class GoogleClient:
             .execute
         )
         attachments: list[dict[str, Any]] = []
-        subject = ""
-        headers = raw.get("payload", {}).get("headers", []) or []
-        for header in headers:
-            if str(header.get("name", "")).lower() == "subject":
-                subject = header.get("value", "")
-        for part in _collect_parts(raw.get("payload") or {}):
+        payload = raw.get("payload") or {}
+        headers = _part_headers(payload)
+        subject = headers.get("subject", "")
+        body_text = ""
+        for part in _collect_parts(payload):
             filename = part.get("filename") or ""
-            body = part.get("body", {}) or {}
-            attachment_id = body.get("attachmentId")
+            part_body = part.get("body", {}) or {}
+            attachment_id = part_body.get("attachmentId")
+            mime_type = str(part.get("mimeType", ""))
+            if not filename and mime_type == "text/plain" and not attachment_id:
+                body_text = body_text or _decode_body(part_body.get("data")).decode(
+                    "utf-8", errors="replace"
+                )
             if not filename or not attachment_id:
                 continue
             attachment = call_with_backoff(
@@ -168,18 +311,140 @@ class GoogleClient:
                 .get(userId="me", messageId=message_id, id=attachment_id)
                 .execute
             )
+            part_headers = _part_headers(part)
+            content_id = (
+                part_headers.get("content-id")
+                or str(part.get("contentId") or "")
+            )
+            disposition = (
+                part_headers.get("content-disposition")
+                or str(part.get("disposition") or "")
+            )
+            data = _decode_body(attachment.get("data"))
             attachments.append(
                 {
                     "filename": filename,
-                    "mime_type": part.get("mimeType", ""),
-                    "data": _decode_body(attachment.get("data")),
+                    "mime_type": mime_type,
+                    "data": data,
+                    "content_id": content_id,
+                    "disposition": disposition,
+                    "size": int(part_body.get("size") or len(data)),
                 }
             )
-        return {"id": message_id, "subject": subject, "attachments": attachments}
+        return {
+            "id": message_id,
+            "thread_id": raw.get("threadId"),
+            "subject": subject,
+            "from": headers.get("from", ""),
+            "to": headers.get("to", ""),
+            "message_id_header": headers.get("message-id", ""),
+            "headers": headers,
+            "body": body_text or raw.get("snippet", ""),
+            "snippet": raw.get("snippet", ""),
+            "attachments": attachments,
+        }
+
+    # -- Gmail label and draft operations (Phase 8) ----------------------
+    def list_labels(self) -> list[dict[str, Any]]:
+        """List Gmail labels (labels.list)."""
+        if self._service is None:
+            raise GoogleClientError(strings.t("error_google_not_connected"))
+        result = call_with_backoff(
+            self._service.users().labels().list(userId="me").execute
+        )
+        return list(result.get("labels", []) or [])
+
+    def create_label(self, name: str) -> dict[str, Any]:
+        """Find or create one Folio/* label (labels.create)."""
+        if self._service is None:
+            raise GoogleClientError(strings.t("error_google_not_connected"))
+        label_name = str(name or "").strip()
+        if not label_name.startswith(FOLIO_LABEL_PREFIX):
+            raise GoogleClientError(strings.t("error_label_not_folio"))
+        for label in self.list_labels():
+            if label.get("name") == label_name:
+                return label
+        return call_with_backoff(
+            self._service.users()
+            .labels()
+            .create(userId="me", body={"name": label_name})
+            .execute
+        )
+
+    def _resolve_folio_label_id(self, value: str) -> str:
+        """Resolve a Folio/* label name or id. Other labels are refused."""
+        token = str(value or "").strip()
+        if token.startswith(FOLIO_LABEL_PREFIX):
+            label = self.create_label(token)
+            label_id = label.get("id")
+            if not label_id:
+                raise GoogleClientError(strings.t("error_label_not_folio"))
+            return str(label_id)
+        for label in self.list_labels():
+            if str(label.get("id")) == token:
+                if str(label.get("name", "")).startswith(FOLIO_LABEL_PREFIX):
+                    return token
+                break
+        raise GoogleClientError(strings.t("error_label_not_folio"))
+
+    def modify_message(
+        self,
+        message_id: str,
+        add_labels: list[str] | tuple[str, ...] | None = None,
+        remove_labels: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """Add or remove Folio/* labels on a message (messages.modify)."""
+        if self._service is None:
+            raise GoogleClientError(strings.t("error_google_not_connected"))
+        add_ids = [self._resolve_folio_label_id(value) for value in (add_labels or ())]
+        remove_ids = [self._resolve_folio_label_id(value) for value in (remove_labels or ())]
+        return call_with_backoff(
+            self._service.users()
+            .messages()
+            .modify(
+                userId="me",
+                id=message_id,
+                body={"addLabelIds": add_ids, "removeLabelIds": remove_ids},
+            )
+            .execute
+        )
+
+    def create_draft(
+        self,
+        thread_id: str | None = None,
+        to: str = "",
+        subject: str = "",
+        body: str = "",
+        in_reply_to: str | None = None,
+        references: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a reply draft in the same thread (drafts.create). Never sends."""
+        if self._service is None:
+            raise GoogleClientError(strings.t("error_google_not_connected"))
+        message = EmailMessage()
+        if to:
+            message["To"] = to
+        if subject:
+            message["Subject"] = subject
+        if in_reply_to:
+            message["In-Reply-To"] = in_reply_to
+        if references:
+            message["References"] = references
+        message.set_content(body or "")
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+        draft_message: dict[str, Any] = {"raw": raw}
+        if thread_id:
+            draft_message["threadId"] = str(thread_id)
+        return call_with_backoff(
+            self._service.users()
+            .drafts()
+            .create(userId="me", body={"message": draft_message})
+            .execute
+        )
 
     def download_attachment(self, message_id: str, attachment_id: str) -> bytes:
         if self._service is None:
-            return b""
+            raise GoogleClientError(strings.t("error_google_not_connected"))
         raw = call_with_backoff(
             self._service.users()
             .messages()

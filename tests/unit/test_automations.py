@@ -246,11 +246,11 @@ def test_scheduler_dispatches_event_triggers(context, actor):
 
 
 @pytest.mark.parametrize("action", ["add_label", "create_draft"])
-def test_label_and_draft_actions_are_rejected_at_creation(context, actor, action):
-    with pytest.raises(FolioError) as exc:
-        context.automations.create_automation(actor, _definition(action=action))
-    assert exc.value.message == t("error_automation_phase8_only", action=action)
-    assert context.automations.list_automations(actor) == []
+def test_label_and_draft_actions_can_be_created_in_phase_8(context, actor, action):
+    info = context.automations.create_automation(actor, _definition(action=action))
+    assert info.action_type == action
+    actions = [item.name for item in context.automations.list_automations(actor)]
+    assert actions == [info.name]
 
 
 def test_real_apscheduler_job_fires_once(context, actor):

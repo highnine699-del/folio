@@ -49,6 +49,8 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     "register_letter_template": _row(False, True, False),
     "generate_letters": _row(True, True, True),
     "manage_connectors": _row(False, True, False),
+    # Phase 8: Email Assist priority labels and draft replies.
+    "prioritise_email": _row(False, True, True),
     "manage_automations": _row(False, True, False),
     "view_automation_runs": _row(True, True, False),
     "run_automations": _row(False, True, True),

@@ -163,6 +163,7 @@ MATRIX_SPOT_CHECKS = [
     ("search_documents", {"operator": True, "supervisor": True, "system": False}),
     ("generate_letters", {"operator": True, "supervisor": True, "system": True}),
     ("run_automations", {"operator": False, "supervisor": True, "system": True}),
+    ("prioritise_email", {"operator": False, "supervisor": True, "system": True}),
     ("run_retention", {"operator": False, "supervisor": True, "system": False}),
 ]
 

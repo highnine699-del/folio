@@ -35,9 +35,9 @@ class ActionContext:
 
 Handler = Callable[[ActionContext, dict[str, Any]], dict[str, Any]]
 
-# Actions promised by the specification for Phase 8. Folio rejects them at
-# creation time and again at run time until that phase exists.
-UNAVAILABLE_ACTIONS: frozenset[str] = frozenset({"add_label", "create_draft"})
+# Actions promised by the specification that are not built yet. Phase 8
+# implements add_label and create_draft, so the set is empty for now.
+UNAVAILABLE_ACTIONS: frozenset[str] = frozenset()
 
 _ACTIONS: dict[str, tuple[ActionSpecInfo, Handler]] = {}
 
@@ -107,14 +107,47 @@ def _action_convert_to_pdf(ctx: ActionContext, params: dict[str, Any]) -> dict[s
     return {"converted": True, "path": path}
 
 
+def _message_id_for(ctx: ActionContext, params: dict[str, Any]) -> Any:
+    return (
+        params.get("message_id")
+        or params.get("message")
+        or params.get("external_id")
+        or (ctx.extra or {}).get("message_id")
+    )
+
+
 def _action_add_label(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:
-    # Labels belong to Phase 8. Do not call Google from a Phase 7 run.
-    raise ValidationError(strings.t("error_automation_phase8_only", action="add_label"))
+    """Add one Folio/* priority label. Never sends mail."""
+    if ctx.connector is None:
+        raise ValidationError(strings.t("error_automation_not_ready"))
+    message_id = _message_id_for(ctx, params)
+    if not message_id:
+        raise ValidationError(strings.t("error_automation_missing_input", field="message_id"))
+    client = params.get("client") or (ctx.extra or {}).get("client")
+    return ctx.connector.add_label(
+        ctx.actor,
+        message_id=message_id,
+        label=params.get("label"),
+        connector_id=params.get("connector_id"),
+        client=client,
+    )
 
 
 def _action_create_draft(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:
-    # Drafts belong to Phase 8. Folio never sends mail.
-    raise ValidationError(strings.t("error_automation_phase8_only", action="create_draft"))
+    """Create one reply draft for staff to edit and send. Never sends mail."""
+    if ctx.connector is None:
+        raise ValidationError(strings.t("error_automation_not_ready"))
+    message_id = _message_id_for(ctx, params)
+    if not message_id:
+        raise ValidationError(strings.t("error_automation_missing_input", field="message_id"))
+    client = params.get("client") or (ctx.extra or {}).get("client")
+    return ctx.connector.create_draft(
+        ctx.actor,
+        message_id=message_id,
+        connector_id=params.get("connector_id"),
+        client=client,
+        body=params.get("body"),
+    )
 
 
 def _action_notify(ctx: ActionContext, params: dict[str, Any]) -> dict[str, Any]:

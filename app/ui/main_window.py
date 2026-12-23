@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
 from app.ui.screens.automations import AutomationsScreen
 from app.ui.screens.connectors import ConnectorsScreen
+from app.ui.screens.email_assist import EmailAssistScreen
 from app.ui.screens.find import FindScreen
 from app.ui.screens.home import HomeScreen
 from app.ui.screens.letters import LettersScreen
@@ -40,6 +41,7 @@ class MainWindow(QMainWindow):
         letters: Any = None,
         connectors: Any = None,
         automations: Any = None,
+        email_assist: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -50,6 +52,7 @@ class MainWindow(QMainWindow):
         self._letters_service = letters
         self._connectors_service = connectors
         self._automations_service = automations
+        self._email_assist_service = email_assist or connectors
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -86,7 +89,16 @@ class MainWindow(QMainWindow):
         self.connectors = ConnectorsScreen(connectors=connectors, actor=actor)
         if hasattr(self.connectors, "back_requested"):
             self.connectors.back_requested.connect(self.go_home)
+        self.connectors.open_email_assist.connect(self.open_email_assist)
         self.stack.addWidget(self.connectors)
+
+        self.email_assist = EmailAssistScreen(
+            email_assist=self._email_assist_service, actor=actor
+        )
+        self.email_assist.back_requested.connect(
+            lambda: self.open_section("connectors")
+        )
+        self.stack.addWidget(self.email_assist)
 
         self.automations = AutomationsScreen(automations=automations, actor=actor)
         if hasattr(self.automations, "back_requested"):
@@ -118,6 +130,9 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.connectors)
             self.connectors.refresh()
             return
+        if key == "email_assist":
+            self.open_email_assist()
+            return
         if key == "automations":
             self.stack.setCurrentWidget(self.automations)
             self.automations.refresh()
@@ -127,6 +142,10 @@ class MainWindow(QMainWindow):
             return
         self.stack.setCurrentWidget(screen)
         screen.back_button.setFocus()
+
+    def open_email_assist(self) -> None:
+        self.stack.setCurrentWidget(self.email_assist)
+        self.email_assist.refresh()
 
     def open_reading(self, document_id: int) -> None:
         if self._reading_service is None or self._actor is None:

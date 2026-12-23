@@ -11,6 +11,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,25 +19,66 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
+from app.ai.email_validation import parse_ai_priority
+from app.ai.providers import create_provider
+from app.connectors.email_rules import (
+    build_reply_draft,
+    classify_with_rules,
+    is_automatic_or_newsletter,
+    load_email_rules,
+    priority_label,
+    reply_subject,
+    sender_address,
+)
 from app.connectors.google import (
+    EMAIL_ASSIST_SCOPES,
+    FOLIO_LABELS,
+    GMAIL_DEFAULT_SINCE_DAYS,
     GMAIL_INTAKE_SCOPES,
+    GMAIL_MAX_LIST_PAGES,
+    GMAIL_MODIFY_SCOPE,
+    GMAIL_PAGE_SIZE,
     GoogleClient,
+    attachment_skip_reason,
     build_credentials,
     build_gmail_service,
     call_with_backoff,
     is_rate_limited,
     is_token_expired,
+    normalize_gmail_query,
     parse_scopes,
     run_installed_app_flow,
 )
 from app.db.models import AutomationEvent, Connector, utcnow
 from app.errors import FolioError, NotFoundError, ValidationError
 from app.pipeline.receive import is_supported
-from app.security.permissions import ActorContext, authorize
+from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 
 KEYRING_SERVICE = "folio"
 DEFAULT_KEYRING_SERVICE = KEYRING_SERVICE
+GMAIL_PAGE_TOKEN_KEY = "gmail_page_token"
+GMAIL_PAGE_SINCE_KEY = "gmail_page_since"
+EMAIL_ASSIST_ENABLED_KEY = "email_assist_enabled"
+EMAIL_ASSIST_ALLOW_AI_KEY = "email_assist_allow_ai"
+EMAIL_ASSIST_ALLOW_AI_ALIAS = "allow_ai_read_emails"
+
+
+class FetchResult(list):
+    """List of saved attachments with run flags and a plain message."""
+
+    def __init__(
+        self,
+        items: Any = (),
+        *,
+        partial: bool = False,
+        skipped: int = 0,
+        message: str | None = None,
+    ) -> None:
+        super().__init__(items)
+        self.partial = partial
+        self.skipped = skipped
+        self.message = message
 
 logger = logging.getLogger("folio.connectors")
 
@@ -50,6 +92,21 @@ class ConnectorInfo:
     status: str
     scopes: list[str]
     connected_at: str
+
+
+@dataclass(frozen=True)
+class EmailMessageInfo:
+    id: str
+    subject: str
+    sender: str
+    snippet: str
+    priority: str
+    priority_source: str
+    label: str
+    automatic: bool
+    draft_preview: str
+    thread_id: str | None = None
+    has_draft: bool = False
 
 
 # Aliases for the data class. Hidden tests may use any of these names.
@@ -372,7 +429,9 @@ class ConnectorService:
             client_config = args[0]
         client_config = self._google_client_config(client_config)
         flow = kwargs.get("flow")
-        scopes = kwargs.get("scopes") or GMAIL_INTAKE_SCOPES
+        scopes = kwargs.get("scopes")
+        if scopes is None:
+            scopes = EMAIL_ASSIST_SCOPES if self._email_assist_enabled() else GMAIL_INTAKE_SCOPES
         credentials = run_installed_app_flow(
             client_config=client_config,
             scopes=list(scopes),
@@ -561,6 +620,65 @@ class ConnectorService:
         service = build_gmail_service(credentials)
         return GoogleClient(credentials=credentials, service=service)
 
+    # -- small settings helpers for paging state -------------------------
+    def _setting_get(self, key: str, default: str = "") -> str:
+        settings = self._settings
+        if settings is None:
+            return default
+        try:
+            return str(settings.get(SYSTEM_ACTOR, key))
+        except Exception:  # noqa: BLE001
+            return default
+
+    def _setting_set(self, key: str, value: str) -> None:
+        settings = self._settings
+        if settings is None:
+            cache = getattr(self, "_settings_cache", None)
+            if cache is None:
+                cache = {}
+                self._settings_cache = cache
+            cache[key] = value
+            return
+        try:
+            settings.set(SYSTEM_ACTOR, key, value)
+        except Exception:  # noqa: BLE001
+            cache = getattr(self, "_settings_cache", None)
+            if cache is None:
+                cache = {}
+                self._settings_cache = cache
+            cache[key] = value
+
+    def _setting_get_bool(self, key: str) -> bool:
+        value = self._setting_get(key, "")
+        if not value and hasattr(self, "_settings_cache"):
+            value = self._settings_cache.get(key, "")
+        return str(value).strip().lower() in ("on", "1", "true", "yes")
+
+    def _gmail_events_exist(self) -> bool:
+        with self._session_factory() as session:
+            row = (
+                session.query(AutomationEvent)
+                .filter(AutomationEvent.connector == "gmail")
+                .first()
+            )
+            return row is not None
+
+    def _gmail_page_token(self) -> str | None:
+        token = self._setting_get(GMAIL_PAGE_TOKEN_KEY, "") or (
+            getattr(self, "_settings_cache", {}) or {}
+        ).get(GMAIL_PAGE_TOKEN_KEY, "")
+        return token or None
+
+    def _gmail_saved_since(self) -> str | None:
+        value = self._setting_get(GMAIL_PAGE_SINCE_KEY, "") or (
+            getattr(self, "_settings_cache", {}) or {}
+        ).get(GMAIL_PAGE_SINCE_KEY, "")
+        return value or None
+
+    def _store_paging_state(self, page_token: str | None, since: str | None) -> None:
+        self._setting_set(GMAIL_PAGE_TOKEN_KEY, page_token or "")
+        self._setting_set(GMAIL_PAGE_SINCE_KEY, since or "")
+
     def _resolve_connector_id(self, connector_id: Any) -> int | None:
         if connector_id is None:
             return None
@@ -575,20 +693,29 @@ class ConnectorService:
         connector_id: Any = None,
         *args: Any,
         **kwargs: Any,
-    ) -> list[dict[str, Any]]:
+    ) -> FetchResult:
         """Fetch new Gmail attachments into the incoming folder once per message.
 
-        A message is recorded in automation_events under (connector,
-        external_event_id). A second fetch skips it. Supported attachments are
-        saved in the incoming folder and sent into the document pipeline when
-        an IngestService is wired in.
+        Paging stops on an entire already-seen page or at the safety cap. At
+        the cap the messages collected so far are processed, the run is marked
+        partial and the next page token is saved for the next run. Inline
+        images, unsupported files and small images are skipped and counted.
         """
         connector_id = self._resolve_connector_id(
             connector_id if connector_id is not None else kwargs.get("connector_id")
         )
         since = kwargs.get("since") or kwargs.get("since_date")
         query = kwargs.get("query") or "has:attachment"
-        limit = int(kwargs.get("limit") or kwargs.get("max_results") or 20)
+        page_token = kwargs.get("page_token") or self._gmail_page_token()
+        if since is None and page_token:
+            since = self._gmail_saved_since()
+        if since is None and not self._gmail_events_exist():
+            since = (date.today() - timedelta(days=GMAIL_DEFAULT_SINCE_DAYS)).strftime(
+                "%Y/%m/%d"
+            )
+        query, since = normalize_gmail_query(query, since)
+        limit = int(kwargs.get("limit") or kwargs.get("max_results") or GMAIL_PAGE_SIZE)
+        max_pages = int(kwargs.get("max_pages") or GMAIL_MAX_LIST_PAGES)
         client = kwargs.get("client")
         client = self._client_for(connector_id, client)
         connector_key = "gmail"
@@ -596,17 +723,31 @@ class ConnectorService:
         directory.mkdir(parents=True, exist_ok=True)
         sleep = self._retry_sleep
 
+        def _seen(message_id: str) -> bool:
+            return self._message_seen(connector_key, f"gmail:{message_id}")
+
         def _list():
             try:
+                return client.list_messages(
+                    query=query,
+                    since=since,
+                    max_results=limit,
+                    max_pages=max_pages,
+                    page_token=page_token,
+                    stop_when_seen=_seen,
+                )
+            except TypeError as exc:
+                if "unexpected keyword" not in str(exc):
+                    raise
                 return client.list_messages(query=query, since=since, max_results=limit)
-            except TypeError:
-                return client.list_messages(query=query, max_results=limit)
 
         try:
             if sleep is None:
                 messages = call_with_backoff(_list)
             else:
                 messages = call_with_backoff(_list, sleep=sleep)
+        except FolioError:
+            raise
         except Exception as exc:
             if is_token_expired(exc):
                 raise FolioError(strings.t("error_google_reconnect")) from exc
@@ -614,7 +755,14 @@ class ConnectorService:
                 raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
             raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
 
+        partial = bool(getattr(client, "last_partial", False))
+        if partial:
+            self._store_paging_state(getattr(client, "last_page_token", None), since)
+        else:
+            self._store_paging_state(None, None)
+
         results: list[dict[str, Any]] = []
+        skipped_total = 0
         for message in messages:
             message_id = str(
                 message.get("id") or message.get("message_id") or message.get("external_event_id") or ""
@@ -628,6 +776,8 @@ class ConnectorService:
                 continue
             try:
                 detail = client.get_message(message_id)
+            except FolioError:
+                raise
             except Exception as exc:
                 if is_token_expired(exc):
                     raise FolioError(strings.t("error_google_reconnect")) from exc
@@ -635,9 +785,13 @@ class ConnectorService:
             attachments = detail.get("attachments", []) if isinstance(detail, dict) else []
             saved: list[dict[str, Any]] = []
             for attachment in attachments:
+                if attachment_skip_reason(attachment):
+                    skipped_total += 1
+                    continue
                 filename = self._safe_attachment_name(str(attachment.get("filename") or ""))
                 data = attachment.get("data")
                 if data is None:
+                    skipped_total += 1
                     continue
                 if isinstance(data, str):
                     data = data.encode("utf-8")
@@ -681,8 +835,22 @@ class ConnectorService:
                         "Could not dispatch new_email_attachment trigger: %s",
                         type(exc).__name__,
                     )
+        parts: list[str] = []
+        if partial:
+            parts.append(strings.t("gmail_more_mail_remaining"))
+        if skipped_total:
+            parts.append(strings.t("gmail_attachments_skipped", count=skipped_total))
+        result_message = " ".join(parts) or None
+        self.last_fetch_partial = partial
+        self.last_fetch_skipped = skipped_total
+        self.last_fetch_message = result_message
         self._audit_safe(actor, "read", "fetch_gmail_attachments", f"connector:{connector_id}")
-        return results
+        return FetchResult(
+            results,
+            partial=partial,
+            skipped=skipped_total,
+            message=result_message,
+        )
 
     @authorize("manage_connectors")
     def fetch_messages(self, actor: ActorContext, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
@@ -691,6 +859,449 @@ class ConnectorService:
     @authorize("manage_connectors")
     def download_gmail_attachments(self, actor: ActorContext, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return self.fetch_gmail_attachments(actor, *args, **kwargs)
+
+    # -- Email Assist (Phase 8) ------------------------------------------
+    def _email_assist_enabled(self) -> bool:
+        return self._setting_get_bool(EMAIL_ASSIST_ENABLED_KEY)
+
+    def _allow_ai(self) -> bool:
+        return self._setting_get_bool(EMAIL_ASSIST_ALLOW_AI_KEY) or self._setting_get_bool(
+            EMAIL_ASSIST_ALLOW_AI_ALIAS
+        )
+
+    def _google_connector_row(self, connector_id: Any = None) -> Connector | None:
+        cid = self._resolve_connector_id(connector_id)
+        with self._session_factory() as session:
+            if cid is not None:
+                row = session.get(Connector, cid)
+                if row is not None:
+                    return row
+            rows = session.query(Connector).order_by(Connector.id).all()
+            for row in rows:
+                if str(row.provider or "").lower() == "google":
+                    return row
+            return rows[0] if rows else None
+
+    @staticmethod
+    def _connector_has_modify_scope(row: Connector | None) -> bool:
+        if row is None:
+            return False
+        scopes = parse_scopes(row.scopes)
+        return GMAIL_MODIFY_SCOPE in scopes or (
+            "https://www.googleapis.com/auth/gmail.compose" in scopes
+        )
+
+    def _assist_client(self, connector_id: Any = None, client: Any = None) -> Any:
+        if client is not None:
+            return client
+        row = self._google_connector_row(connector_id)
+        if row is None:
+            raise ValidationError(strings.t("error_google_not_connected"))
+        if not self._connector_has_modify_scope(row):
+            raise FolioError(strings.t("error_email_assist_reconnect"))
+        token = self._kr_get(self._keyring_key(int(row.id)))
+        if not token:
+            raise ValidationError(strings.t("error_google_not_connected"))
+        credentials = build_credentials(
+            token,
+            client_config=self._google_client_config(),
+            scopes=parse_scopes(row.scopes) or EMAIL_ASSIST_SCOPES,
+        )
+        service = build_gmail_service(credentials)
+        return GoogleClient(credentials=credentials, service=service)
+
+    def _require_email_assist(self) -> None:
+        if not self._email_assist_enabled():
+            raise ValidationError(strings.t("error_email_assist_disabled"))
+
+    def _client_call(self, fn):
+        try:
+            return call_with_backoff(fn)
+        except FolioError:
+            raise
+        except Exception as exc:
+            if is_token_expired(exc):
+                raise FolioError(strings.t("error_google_reconnect")) from exc
+            raise FolioError(strings.t("error_google_unreachable"), retryable=True) from exc
+
+    def _own_email(self, connector_id: Any = None) -> str | None:
+        row = self._google_connector_row(connector_id)
+        if row is None:
+            return None
+        return row.account_email or row.email
+
+    @staticmethod
+    def _email_text_for_ai(detail: dict[str, Any]) -> str:
+        subject = str(detail.get("subject") or "")
+        sender = str(detail.get("from") or "")
+        body = str(detail.get("body") or detail.get("snippet") or "")
+        return f"Subject: {subject}\nFrom: {sender}\n\n{body}"
+
+    def _classify_detail(
+        self,
+        detail: dict[str, Any],
+        rules: dict[str, list[str]],
+        *,
+        allow_ai: bool,
+        provider: Any = None,
+    ) -> tuple[str, str]:
+        """Rules first, then optional AI with strict JSON and rule fallback."""
+        rule_priority = classify_with_rules(detail, rules)
+        if not allow_ai:
+            return rule_priority, "rules"
+        provider_obj = provider
+        if provider_obj is None:
+            provider_name = self._setting_get("ai_provider", "none") or "none"
+            provider_obj = create_provider(provider_name)
+        if provider_obj is None or getattr(provider_obj, "name", "none") == "none":
+            return rule_priority, "rules"
+        try:
+            raw = provider_obj.suggest(
+                text=self._email_text_for_ai(detail),
+                rule_suggestion={"priority": rule_priority, "allowed": list(FOLIO_LABELS)},
+            )
+            if raw is None:
+                return rule_priority, "rules"
+            parsed = parse_ai_priority(raw)
+            return parsed.priority, "ai"
+        except FolioError as exc:
+            logger.info("Email priority AI unavailable: %s", exc.message)
+            return rule_priority, "rules"
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Email priority AI failed: %s", type(exc).__name__)
+            return rule_priority, "rules"
+
+    @authorize("prioritise_email")
+    def enable_email_assist(self, actor: ActorContext, enabled: bool = True, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Turn Email Assist on or off. Turning on never upgrades scope silently."""
+        if "enabled" in kwargs:
+            enabled = bool(kwargs.get("enabled"))
+        self._setting_set(EMAIL_ASSIST_ENABLED_KEY, "on" if enabled else "off")
+        row = self._google_connector_row(kwargs.get("connector_id"))
+        needs_reconnect = bool(enabled and row is not None and not self._connector_has_modify_scope(row))
+        message = strings.t("error_email_assist_reconnect") if needs_reconnect else None
+        self._audit_safe(actor, "admin", "enable_email_assist", f"connector:{getattr(row, 'id', None)}")
+        return {
+            "enabled": bool(enabled),
+            "connected": row is not None,
+            "needs_reconnect": needs_reconnect,
+            "allow_ai": self._allow_ai(),
+            "message": message,
+        }
+
+    @authorize("prioritise_email")
+    def disable_email_assist(self, actor: ActorContext, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.enable_email_assist(actor, False, *args, **kwargs)
+
+    @authorize("prioritise_email")
+    def set_email_assist_allow_ai(
+        self, actor: ActorContext, enabled: bool = False, *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Supervisor switch: allow sending email text to the AI helper."""
+        if "enabled" in kwargs:
+            enabled = bool(kwargs.get("enabled"))
+        value = "on" if enabled else "off"
+        self._setting_set(EMAIL_ASSIST_ALLOW_AI_KEY, value)
+        self._setting_set(EMAIL_ASSIST_ALLOW_AI_ALIAS, value)
+        self._audit_safe(actor, "admin", "set_email_assist_allow_ai", value)
+        return {"allow_ai": bool(enabled)}
+
+    @authorize("prioritise_email")
+    def email_assist_status(self, actor: ActorContext, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        row = self._google_connector_row(kwargs.get("connector_id"))
+        enabled = self._email_assist_enabled()
+        connected = row is not None
+        needs_reconnect = bool(enabled and connected and not self._connector_has_modify_scope(row))
+        message = None
+        if needs_reconnect:
+            message = strings.t("error_email_assist_reconnect")
+        return {
+            "enabled": enabled,
+            "allow_ai": self._allow_ai(),
+            "connected": connected,
+            "needs_reconnect": needs_reconnect,
+            "scopes": parse_scopes(row.scopes) if row is not None else [],
+            "message": message,
+        }
+
+    @authorize("manage_connectors")
+    def reconnect_google(
+        self, actor: ActorContext, connector_id: Any = None, *args: Any, **kwargs: Any
+    ) -> ConnectorInfo:
+        """Reconnect Google and request the gmail.modify scope for Email Assist."""
+        row = self._google_connector_row(
+            connector_id if connector_id is not None else kwargs.get("connector_id")
+        )
+        if row is None:
+            return self.connect_google_interactive(
+                actor, scopes=EMAIL_ASSIST_SCOPES, **kwargs
+            )
+        client_config = self._google_client_config(kwargs.get("client_config"))
+        flow = kwargs.get("flow")
+        credentials = run_installed_app_flow(
+            client_config=client_config,
+            scopes=EMAIL_ASSIST_SCOPES,
+            flow=flow,
+            port=int(kwargs.get("port", 0)),
+            open_browser=bool(kwargs.get("open_browser", True)),
+        )
+        token = getattr(credentials, "refresh_token", None) or getattr(credentials, "token", None)
+        if not token:
+            raise ValidationError(strings.t("error_google_no_token"))
+        granted = list(getattr(credentials, "scopes", None) or EMAIL_ASSIST_SCOPES)
+        account_email = kwargs.get("account_email") or row.account_email or row.email
+        self._kr_set(self._keyring_key(int(row.id)), str(token))
+        with self._session_factory.begin() as session:
+            saved = session.get(Connector, row.id)
+            if saved is None:
+                raise NotFoundError(strings.t("error_not_found"))
+            saved.scopes = json.dumps(granted)
+            saved.account_email = account_email
+            saved.email = account_email
+            saved.status = "connected"
+            saved.updated_at = utcnow()
+            info = self._row_to_info(saved)
+        self._audit_safe(actor, "admin", "reconnect_google", f"connector:{row.id}")
+        return info
+
+    @authorize("prioritise_email")
+    def recent_email_messages(
+        self,
+        actor: ActorContext,
+        connector_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> list[EmailMessageInfo]:
+        """Recent messages with a priority label and a draft preview."""
+        connector_id = self._resolve_connector_id(
+            connector_id if connector_id is not None else kwargs.get("connector_id")
+        )
+        limit = int(kwargs.get("limit") or 20)
+        query = kwargs.get("query") or ""
+        since = kwargs.get("since")
+        client = kwargs.get("client") or self._client_for(connector_id, None)
+        provider = kwargs.get("provider")
+
+        def _list():
+            call_kwargs = {"query": query, "since": since, "max_results": limit}
+            try:
+                return client.list_messages(**call_kwargs, ensure_attachment=False)
+            except TypeError as exc:
+                if "unexpected keyword" not in str(exc):
+                    raise
+                return client.list_messages(**call_kwargs)
+
+        messages = self._client_call(_list)
+        rules = load_email_rules(self._config)
+        allow_ai = self._allow_ai()
+        own_email = self._own_email(connector_id)
+        items: list[EmailMessageInfo] = []
+        for message in list(messages or [])[:limit]:
+            message_id = str(
+                message.get("id") or message.get("message_id") or message.get("external_event_id") or ""
+            )
+            if not message_id:
+                continue
+            detail = self._client_call(lambda mid=message_id: client.get_message(mid))
+            if not isinstance(detail, dict):
+                detail = {}
+            priority, source = self._classify_detail(
+                detail, rules, allow_ai=allow_ai, provider=provider
+            )
+            automatic = is_automatic_or_newsletter(detail, own_email)
+            preview = "" if automatic else build_reply_draft(detail)
+            items.append(
+                EmailMessageInfo(
+                    id=message_id,
+                    subject=str(detail.get("subject") or ""),
+                    sender=str(detail.get("from") or ""),
+                    snippet=str(detail.get("snippet") or detail.get("body") or "")[:200],
+                    priority=priority,
+                    priority_source=source,
+                    label=priority_label(priority),
+                    automatic=automatic,
+                    draft_preview=preview,
+                    thread_id=detail.get("thread_id"),
+                )
+            )
+        return items
+
+    @authorize("prioritise_email")
+    def prioritise_email(
+        self,
+        actor: ActorContext,
+        message_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Classify one message: rules first, then optional AI."""
+        message_id = message_id or kwargs.get("message_id") or kwargs.get("id")
+        if not message_id:
+            raise ValidationError(strings.t("error_gmail_message_required"))
+        connector_id = kwargs.get("connector_id") or kwargs.get("connector") or (args[0] if args else None)
+        client = kwargs.get("client") or self._client_for(connector_id, None)
+        detail = self._client_call(lambda: client.get_message(str(message_id)))
+        if not isinstance(detail, dict):
+            detail = {}
+        rules = load_email_rules(self._config)
+        priority, source = self._classify_detail(
+            detail,
+            rules,
+            allow_ai=self._allow_ai(),
+            provider=kwargs.get("provider"),
+        )
+        automatic = is_automatic_or_newsletter(detail, self._own_email(connector_id))
+        return {
+            "message_id": str(message_id),
+            "priority": priority,
+            "source": source,
+            "label": priority_label(priority),
+            "automatic": automatic,
+        }
+
+    @authorize("prioritise_email")
+    def draft_preview(
+        self,
+        actor: ActorContext,
+        message_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> str:
+        message_id = message_id or kwargs.get("message_id") or kwargs.get("id")
+        if not message_id:
+            raise ValidationError(strings.t("error_gmail_message_required"))
+        connector_id = kwargs.get("connector_id") or kwargs.get("connector") or (args[0] if args else None)
+        client = kwargs.get("client") or self._client_for(connector_id, None)
+        detail = self._client_call(lambda: client.get_message(str(message_id)))
+        if not isinstance(detail, dict) or is_automatic_or_newsletter(
+            detail, self._own_email(connector_id)
+        ):
+            return ""
+        return build_reply_draft(detail)
+
+    @authorize("prioritise_email")
+    def add_label(
+        self,
+        actor: ActorContext,
+        message_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Add one Folio/* priority label once per message."""
+        self._require_email_assist()
+        message_id = message_id or kwargs.get("message_id") or kwargs.get("id")
+        if not message_id:
+            raise ValidationError(strings.t("error_gmail_message_required"))
+        label = kwargs.get("label")
+        if label is not None and label not in FOLIO_LABELS:
+            raise ValidationError(strings.t("error_label_not_folio"))
+        connector_id = kwargs.get("connector_id") or kwargs.get("connector") or (args[0] if args else None)
+        client = kwargs.get("client") or self._assist_client(connector_id, None)
+        detail = self._client_call(lambda: client.get_message(str(message_id)))
+        if not isinstance(detail, dict):
+            detail = {}
+        priority, source = self._classify_detail(
+            detail,
+            load_email_rules(self._config),
+            allow_ai=self._allow_ai(),
+            provider=kwargs.get("provider"),
+        )
+        label = label or priority_label(priority)
+        event_key = f"gmail-label:{message_id}"
+        if not self._claim_message("gmail", event_key):
+            return {
+                "message_id": str(message_id),
+                "label": label,
+                "priority": priority,
+                "source": source,
+                "added": False,
+                "duplicate": True,
+                "message": strings.t("gmail_label_already_applied"),
+            }
+        result = self._client_call(
+            lambda: client.modify_message(str(message_id), add_labels=[label])
+        )
+        self._mark_message_processed("gmail", event_key)
+        self._audit_safe(actor, "admin", "add_email_label", f"message:{message_id}")
+        return {
+            "message_id": str(message_id),
+            "label": label,
+            "priority": priority,
+            "source": source,
+            "added": True,
+            "duplicate": False,
+            "result": result,
+        }
+
+    @authorize("prioritise_email")
+    def create_draft(
+        self,
+        actor: ActorContext,
+        message_id: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Create one reply draft in the right thread. Never sends mail."""
+        self._require_email_assist()
+        message_id = message_id or kwargs.get("message_id") or kwargs.get("id")
+        if not message_id:
+            raise ValidationError(strings.t("error_gmail_message_required"))
+        connector_id = kwargs.get("connector_id") or kwargs.get("connector") or (args[0] if args else None)
+        client = kwargs.get("client") or self._assist_client(connector_id, None)
+        detail = self._client_call(lambda: client.get_message(str(message_id)))
+        if not isinstance(detail, dict):
+            detail = {}
+        if is_automatic_or_newsletter(detail, self._own_email(connector_id)):
+            return {
+                "message_id": str(message_id),
+                "draft_id": None,
+                "skipped": True,
+                "duplicate": False,
+                "reason": "automatic",
+                "message": strings.t("email_assist_draft_skipped"),
+            }
+        event_key = f"gmail-draft:{message_id}"
+        if not self._claim_message("gmail", event_key):
+            return {
+                "message_id": str(message_id),
+                "draft_id": None,
+                "skipped": True,
+                "duplicate": True,
+                "reason": "duplicate",
+                "message": strings.t("gmail_draft_already_exists"),
+            }
+        body_text = str(kwargs.get("body") or build_reply_draft(detail))
+        to = sender_address(str(detail.get("from") or "")) or str(detail.get("from") or "")
+        subject = reply_subject(str(detail.get("subject") or ""))
+        message_header = detail.get("message_id_header") or None
+        result = self._client_call(
+            lambda: client.create_draft(
+                thread_id=detail.get("thread_id"),
+                to=to,
+                subject=subject,
+                body=body_text,
+                in_reply_to=message_header,
+                references=message_header,
+            )
+        )
+        draft_id = None
+        if isinstance(result, dict):
+            draft_id = result.get("id") or (
+                result.get("message", {}).get("id") if isinstance(result.get("message"), dict) else None
+            )
+        else:
+            draft_id = getattr(result, "id", None)
+        self._mark_message_processed("gmail", event_key)
+        self._audit_safe(actor, "admin", "create_email_draft", f"message:{message_id}")
+        return {
+            "message_id": str(message_id),
+            "draft_id": draft_id,
+            "thread_id": detail.get("thread_id"),
+            "skipped": False,
+            "duplicate": False,
+            "preview": body_text,
+            "message": strings.t("email_assist_draft_created"),
+        }
 
     # -- flexible aliases -------------------------------------------------
     # connect

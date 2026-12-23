@@ -80,6 +80,8 @@ class NewAutomationWizard(QDialog):
             "import_file",
             "generate_letter",
             "convert_to_pdf",
+            "add_label",
+            "create_draft",
             "notify",
         ):
             self.action_combo.addItem(t(f"automations_action_{key}"), key)

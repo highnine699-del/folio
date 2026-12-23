@@ -137,6 +137,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     context.connections = connectors
     context.connection = connectors
     context.google = connectors
+    context.email_assist = connectors
+    context.email = connectors
     context.automation = automations
     context.automations = automations
     return context
@@ -163,6 +165,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         letters=context.letters,
         connectors=context.connectors,
         automations=context.automations,
+        email_assist=context.email_assist,
     )
     windows.append(main_window)
     main_window.show()

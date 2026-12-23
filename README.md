@@ -4,7 +4,7 @@ Folio is a desktop app for small offices. It brings paper and email attachments 
 
 It is built with Python and PySide6. It has no server. All data stays on one computer.
 
-> Status: Phases 0 to 7 of the master specification are built. Phases 8 to 12 (email priority and drafts, assistant, splitting and reorganise, packaging, security gate) are not built yet. Folio is for demos and test data only until the security gate is met.
+> Status: Phases 0 to 8 of the master specification are built. Phases 9 to 12 (assistant, splitting and reorganise, packaging, security gate) are not built yet. Folio is for demos and test data only until the security gate is met.
 
 ## What works today
 

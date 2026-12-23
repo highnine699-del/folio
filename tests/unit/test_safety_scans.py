@@ -7,6 +7,8 @@ from pathlib import Path
 
 from sqlalchemy import text
 
+from app.connectors.google import ALLOWED_GOOGLE_METHODS
+
 APP_DIR = Path(__file__).resolve().parents[2] / "app"
 
 SEND_PATTERNS = (
@@ -56,6 +58,49 @@ def test_no_update_or_delete_on_audit_log_or_provenance_log():
             if match:
                 hits.append(f"{path.relative_to(APP_DIR)}: {match.group(0)}")
     assert not hits, "Audit or provenance log is changed in app code: " + "; ".join(hits)
+
+
+def test_google_allowlist_has_exactly_the_phase_8_operations():
+    expected = {
+        "get_profile",
+        "list_files",
+        "upload_file",
+        "download_file",
+        "list_messages",
+        "get_message",
+        "download_attachment",
+        "list_folders",
+        "list_labels",
+        "create_label",
+        "modify_message",
+        "create_draft",
+    }
+    assert ALLOWED_GOOGLE_METHODS == expected
+    assert not any("send" in name.lower() for name in ALLOWED_GOOGLE_METHODS)
+
+
+ALLOWED_ENDPOINTS = {
+    ("messages", "list"),
+    ("messages", "get"),
+    ("messages", "attachments"),
+    ("messages", "modify"),
+    ("labels", "list"),
+    ("labels", "create"),
+    ("drafts", "create"),
+    ("attachments", "get"),
+}
+ENDPOINT_RE = re.compile(r"\.(messages|labels|drafts|attachments)\(\)\s*\.\s*([A-Za-z_]+)")
+
+
+def test_no_gmail_endpoint_outside_the_allowlist_is_referenced():
+    hits = []
+    for path in _python_sources():
+        source = path.read_text(encoding="utf-8")
+        for match in ENDPOINT_RE.finditer(source):
+            pair = (match.group(1), match.group(2))
+            if pair not in ALLOWED_ENDPOINTS:
+                hits.append(f"{path.relative_to(APP_DIR)}: {match.group(0)}")
+    assert not hits, "Gmail endpoint outside the allowlist: " + "; ".join(hits)
 
 
 def test_automations_table_matches_spec_16_5a(context):

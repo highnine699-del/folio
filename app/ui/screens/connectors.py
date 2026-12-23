@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class ConnectorsScreen(QWidget):
+    open_email_assist = Signal()
+
     def __init__(
         self,
         connectors: Any = None,
@@ -59,6 +62,9 @@ class ConnectorsScreen(QWidget):
         self.fetch_button = QPushButton(t("connectors_fetch"))
         button_row.addWidget(self.fetch_button)
 
+        self.email_assist_button = QPushButton(t("connectors_email_assist"))
+        button_row.addWidget(self.email_assist_button)
+
         self.refresh_button = QPushButton(t("connectors_refresh"))
         button_row.addWidget(self.refresh_button)
 
@@ -72,6 +78,7 @@ class ConnectorsScreen(QWidget):
         layout.addWidget(self.back_button)
 
         self.back_requested = self.back_button.clicked
+        self.email_assist_button.clicked.connect(self.open_email_assist.emit)
         self.connect_button.clicked.connect(self.connect_google)
         self.refresh_button.clicked.connect(self.refresh)
         self.fetch_button.clicked.connect(self.fetch_attachments)

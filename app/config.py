@@ -22,6 +22,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "ocr_language": "eng",
     "ocr_confidence_threshold": "70",
     "ai_provider": "none",
+    "email_assist_enabled": "off",
+    "email_assist_allow_ai": "off",
     "lock_after_minutes": "15",
     "pin_max_attempts": "5",
     "pin_lockout_minutes": "10",

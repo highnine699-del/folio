@@ -432,7 +432,48 @@ and any new dependency.
 - `PLACEHOLDER_TITLES` now holds only `letters` and `ask`.
 
 ## Later phases
-(none yet)
+
+### D-040 Email Assist (Phase 8)
+- Scope: Email Assist requests `gmail.modify` only when a supervisor turns it
+  on. The consent screen tells the user plainly that the permission also
+  technically allows sending mail and that Folio never sends mail. Granted
+  scopes are stored in `connectors.scopes`. An existing read-only connection
+  is never upgraded silently: `enable_email_assist` marks it as needing
+  Reconnect, and label or draft calls raise `error_email_assist_reconnect`
+  until the supervisor presses Reconnect and runs OAuth for `gmail.modify`.
+- Allowlist: `ALLOWED_GOOGLE_METHODS` adds exactly `list_labels` (labels.list),
+  `create_label` (labels.create), `modify_message` (messages.modify) and
+  `create_draft` (drafts.create). The wrapper refuses any label name that does
+  not start with `Folio/`, and only adding or removing Folio/* labels is
+  allowed. No send call exists anywhere. The code-scan test checks the exact
+  allowlist and every Gmail endpoint reference.
+- Priority: sender lists and keywords live in
+  `<data root>/settings/email_rules.json`, created with defaults on first use
+  and re-read on every run. Rules run first. Optional AI uses the existing
+  `app/ai/providers.py` interface with strict JSON validation
+  (`app/ai/email_validation.py`, only `priority` High/Normal/Low) and falls
+  back to the rule priority on any bad reply. Email text is sent to the AI
+  helper only when a supervisor turns on "allow AI to read emails"
+  (`email_assist_allow_ai`, default off).
+- Labels: `Folio/High`, `Folio/Normal`, `Folio/Low`, applied only when Email
+  Assist is on. Event key `gmail-label:<id>` in `automation_events` prevents a
+  second label.
+- Drafts: reply drafts in the right Gmail thread for staff to edit and send.
+  Automatic mail and newsletters are skipped: `Auto-Submitted`,
+  `Precedence: bulk/junk/list`, `List-Unsubscribe`, `List-Id`, `X-Autoreply`,
+  noreply and mailer-daemon senders, newsletter senders, and the user's own
+  messages from the connector's account email. Event key `gmail-draft:<id>`
+  prevents a second draft. No send code exists.
+- `add_label` and `create_draft` are removed from `UNAVAILABLE_ACTIONS` and
+  implemented as automation actions.
+- Permission row: **Prioritise email and create drafts: Operator No,
+  Supervisor Yes, System Yes (automations)** (`prioritise_email`).
+- UI: a small Email Assist screen is reachable from Connections. It shows the
+  consent warning, Turn On/Turn Off, Reconnect, the "Allow AI to read emails"
+  switch (off by default), recent messages with priority, a draft preview and
+  a Create Draft button. All text comes from `app/strings.py`.
+- Migration `0007_email_assist` seeds `email_assist_enabled` and
+  `email_assist_allow_ai` as `off`.
 
 ### D-039 Letter service and templates (Phase 5)
 - `app/letters/template_store.py` copies a Word template into `templates/`
