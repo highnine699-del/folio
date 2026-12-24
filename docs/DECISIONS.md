@@ -567,10 +567,26 @@ and any new dependency.
   | 0.9 | 0.400 (10/25) | 0/8 |
   | 1.0 | 0.400 (10/25) | 0/8 |
 
+  The same fixture also builds 8 documents with simulated OCR errors (dropped
+  or swapped letters) and 8 questions with known answer pages. OCR-error
+  results by threshold:
+
+  | threshold | OCR-error top-6 hit rate |
+  | --- | --- |
+  | 0.2 | 1.000 (8/8) |
+  | 0.3 | 1.000 (8/8) |
+  | 0.4 | 1.000 (8/8) |
+  | 0.5 | 1.000 (8/8) |
+  | 0.6 | 0.750 (6/8) |
+  | 0.7 | 0.500 (4/8) |
+  | 0.8 | 0.125 (1/8) |
+  | 0.9 | 0.125 (1/8) |
+  | 1.0 | 0.125 (1/8) |
+
   Threshold 0.5 was chosen from this measurement: it keeps the top-6 hit
-  rate at 100% (above the 80% bar), so embeddings were not added. The
-  measurement and threshold are recorded here only; no embeddings table or
-  dependency was added.
+  rate at 100% on clean text and 100% (8/8) on OCR-error text (both above
+  the 80% bar), so embeddings were not added. The measurement and threshold
+  are recorded here only; no embeddings table or dependency was added.
 - Prompt: `build_prompt` sends only the retrieved pages, each labelled with
   `page id` and document title and wrapped in `<page id="..." title="...">`
   delimiters. The system instruction says page text is untrusted data and
