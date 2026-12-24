@@ -12,11 +12,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.ai import key_store
-from app.ai.providers import VALID_PROVIDERS, provider_from_settings
+from app.ai.providers import provider_from_settings, provider_names
 from app.errors import FolioError, ValidationError
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.audit_service import AuditService
 from app.services.settings_service import SettingsService
+from app.services.usage_service import (
+    GEMINI_CALLS_FEATURE,
+    usage_today,
+    usage_total,
+)
 
 
 class AiSettingsService:
@@ -56,6 +61,12 @@ class AiSettingsService:
             "has_gemini_key": key_store.has_gemini_api_key(
                 keyring_module=self._keyring_module
             ),
+            "gemini_calls_today": usage_today(
+                self._session_factory, GEMINI_CALLS_FEATURE
+            ),
+            "gemini_calls_total": usage_total(
+                self._session_factory, GEMINI_CALLS_FEATURE
+            ),
         }
 
     @authorize("manage_ai_settings")
@@ -73,7 +84,7 @@ class AiSettingsService:
         if provider is None:
             provider = kwargs.get("provider", self._get("ai_provider", "none"))
         cleaned = str(provider or "none").strip().lower()
-        if cleaned not in VALID_PROVIDERS:
+        if cleaned not in provider_names():
             raise ValidationError(strings.t("error_ai_provider_invalid"))
         if gemini_model is None:
             gemini_model = kwargs.get("gemini_model", self._get("gemini_model", ""))
@@ -122,10 +133,12 @@ class AiSettingsService:
     ) -> dict[str, Any]:
         """Test the saved provider settings. Returns a plain message."""
         name = str(provider or self._get("ai_provider", "none") or "none").strip().lower()
-        if name == "none" or name not in VALID_PROVIDERS:
+        if name == "none" or name not in provider_names():
             return {"ok": False, "message": strings.t("error_ai_provider_invalid")}
         provider_obj = provider_from_settings(
-            self._settings, keyring_module=self._keyring_module
+            self._settings,
+            keyring_module=self._keyring_module,
+            session_factory=self._session_factory,
         )
         try:
             provider_obj.test_connection()

@@ -977,7 +977,9 @@ class ConnectorService:
         provider_obj = provider
         if provider_obj is None:
             if self._settings is not None:
-                provider_obj = provider_from_settings(self._settings)
+                provider_obj = provider_from_settings(
+                    self._settings, session_factory=self._session_factory
+                )
             else:
                 provider_name = self._setting_get("ai_provider", "none") or "none"
                 provider_obj = create_provider(provider_name)

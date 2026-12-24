@@ -103,6 +103,18 @@ class SettingsScreen(QWidget):
         self.key_hint_label.setWordWrap(True)
         layout.addWidget(self.key_hint_label)
 
+        self.consent_label = QLabel(t("settings_gemini_consent"))
+        self.consent_label.setObjectName("settingsGeminiConsent")
+        self.consent_label.setWordWrap(True)
+        layout.addWidget(self.consent_label)
+
+        self.usage_label = QLabel(
+            t("settings_ai_usage", today=0, total=0)
+        )
+        self.usage_label.setObjectName("settingsAiUsage")
+        self.usage_label.setWordWrap(True)
+        layout.addWidget(self.usage_label)
+
         self.permission_label = QLabel("")
         self.permission_label.setObjectName("mutedText")
         self.permission_label.setWordWrap(True)
@@ -165,6 +177,13 @@ class SettingsScreen(QWidget):
             self.key_status_label.setText(t("settings_gemini_key_saved"))
         else:
             self.key_status_label.setText(t("settings_gemini_key_not_set"))
+        self.usage_label.setText(
+            t(
+                "settings_ai_usage",
+                today=int(status.get("gemini_calls_today") or 0),
+                total=int(status.get("gemini_calls_total") or 0),
+            )
+        )
 
     def refresh(self) -> None:
         self._show_message("")
@@ -208,6 +227,11 @@ class SettingsScreen(QWidget):
         except FolioError as exc:
             self._show_message(exc.message)
             return
+        try:
+            status = self._service.status(self._actor)
+            self._apply_status(dict(status))
+        except FolioError:
+            pass
         if isinstance(result, dict):
             self._show_message(str(result.get("message") or ""))
         else:

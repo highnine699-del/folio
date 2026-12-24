@@ -29,6 +29,11 @@ from app.ui.strings import t
 SECRET_KEY = "SECRET-GEMINI-KEY-XYZ"
 
 
+@pytest.fixture(autouse=True)
+def fast_retry(monkeypatch):
+    monkeypatch.setattr("app.ai.providers.GEMINI_RETRY_DELAY", 0.01)
+
+
 @pytest.fixture
 def actor(context, supervisor):
     return context.users.sign_in("Ada Boss", "2468")
@@ -68,14 +73,14 @@ def _api_error(code, message, status="ERROR"):
 
 
 class FakeModels:
-    def __init__(self, reply=None, error=None, calls=None):
+    def __init__(self, reply=None, error=None, calls=None, errors=None):
         self.reply = reply
         self.error = error
+        self.errors = list(errors or [])
         self.calls = calls if calls is not None else []
         self.api_key = None
 
     def generate_content(self, *, model, contents, config=None):
-
         self.calls.append(
             {
                 "model": model,
@@ -85,6 +90,8 @@ class FakeModels:
                 "http_options": getattr(self, "http_options", None),
             }
         )
+        if self.errors:
+            raise self.errors.pop(0)
         if self.error is not None:
             raise self.error
 
@@ -173,6 +180,8 @@ def test_gemini_key_is_stored_in_keyring_only_and_never_shown(
             "gemini_model": "gemini-test-model",
             "ollama_model": "",
             "has_gemini_key": True,
+            "gemini_calls_today": 0,
+            "gemini_calls_total": 0,
         }
         assert SECRET_KEY not in str(status)
         assert SECRET_KEY not in str(context.ai_settings.status(actor))
@@ -195,7 +204,9 @@ def test_gemini_key_is_stored_in_keyring_only_and_never_shown(
         # The provider reads the key from the keyring, not from settings.
         models = FakeModels(reply='{"answer": "ok", "citations": [1]}')
         patch_gemini_client(monkeypatch, models)
-        provider = provider_from_settings(context.settings)
+        provider = provider_from_settings(
+            context.settings, session_factory=context.db.session_factory
+        )
         assert isinstance(provider, FactoryGeminiProvider)
         assert provider.api_key == SECRET_KEY
         provider.suggest("hello", {"task": "assistant"})
@@ -204,6 +215,10 @@ def test_gemini_key_is_stored_in_keyring_only_and_never_shown(
         assert SECRET_KEY not in models.calls[0]["contents"]
         assert models.calls[0]["config"].response_mime_type == "application/json"
         assert models.calls[0]["http_options"].timeout == 30000
+        # One local usage row was written for the Gemini call.
+        usage = context.ai_settings.status(actor)
+        assert usage["gemini_calls_today"] == 1
+        assert usage["gemini_calls_total"] == 1
     finally:
         folio_logger.removeHandler(handler)
         handler.flush()
@@ -446,6 +461,94 @@ def test_ollama_timeout_gives_plain_message(monkeypatch):
     assert exc.value.message == strings.t("error_ai_timeout")
 
 
+def test_gemini_429_retries_once_then_assistant_falls_back_to_pages(
+    context, actor, fake_keyring, monkeypatch
+):
+    _doc_id, page_ids = _add_document(
+        context,
+        "Water Bill Invoice",
+        ["Lagos Water Board invoice number WB-2041 water bill."],
+    )
+    context.ai_settings.save_settings(
+        actor,
+        provider="gemini",
+        gemini_model="gemini-test-model",
+        gemini_api_key=SECRET_KEY,
+    )
+    context.assistant.set_allow_documents_ai(actor, True)
+    models = FakeModels(
+        errors=[
+            _api_error(429, "Quota exceeded", "RESOURCE_EXHAUSTED"),
+            _api_error(429, "Quota exceeded", "RESOURCE_EXHAUSTED"),
+        ]
+    )
+    patch_gemini_client(monkeypatch, models)
+    # Call the service path with a mocked HTTP client: two attempts happen.
+    result = context.assistant.ask(
+        actor, "What is the invoice number for the water bill?"
+    )
+    assert len(models.calls) == 2  # first call, wait, one retry
+    assert result.no_ai is True
+    assert result.insufficient is False
+    assert result.answer == strings.t("assistant_rate_limit_fallback")
+    assert len(result.sources) == 1
+    assert result.sources[0].page_id == page_ids[0]
+    assert "<mark>" in result.sources[0].snippet
+    # Both Gemini HTTP attempts are counted locally; there is no hard limit.
+    status = context.ai_settings.status(actor)
+    assert status["gemini_calls_today"] == 2
+    assert status["gemini_calls_total"] == 2
+
+
+def test_gemini_429_retry_succeeds_on_second_call(fake_keyring):
+    sleeps: list[float] = []
+    models = FakeModels(
+        reply='{"priority": "Low"}',
+        errors=[_api_error(429, "Quota exceeded", "RESOURCE_EXHAUSTED")],
+    )
+    usage_calls: list[int] = []
+    provider = GeminiProvider(
+        api_key=SECRET_KEY,
+        model="gemini-test-model",
+        client=type(
+            "Client",
+            (),
+            {"models": models},
+        )(),
+        sleep=sleeps.append,
+        retry_delay=2.0,
+        usage_sink=lambda: usage_calls.append(1),
+    )
+    reply = provider.suggest("classify", {"allowed": ["High", "Normal", "Low"]})
+    assert reply == '{"priority": "Low"}'
+    assert len(models.calls) == 2
+    assert sleeps == [2.0]
+    assert len(usage_calls) == 2
+
+
+def test_provider_registry_allows_a_later_provider_without_service_changes(
+    context, actor, monkeypatch
+):
+    class FakePaidProvider:
+        name = "paid_fake"
+
+        def suggest(self, text, rule_suggestion=None):
+            return None
+
+        def test_connection(self):
+            return True
+
+    monkeypatch.setitem(
+        __import__("app.ai.providers", fromlist=["PROVIDER_REGISTRY"]).PROVIDER_REGISTRY,
+        "paid_fake",
+        lambda _context: FakePaidProvider(),
+    )
+    context.ai_settings.save_settings(actor, provider="paid_fake")
+    provider = provider_from_settings(context.settings)
+    assert provider.name == "paid_fake"
+    assert context.ai_settings.test_connection(actor)["ok"] is True
+
+
 # -- privacy switches stop every path before any HTTP call --------------
 def test_privacy_switch_off_means_no_http_call_for_gemini_and_ollama(
     context, actor, fake_keyring, monkeypatch, tmp_path
@@ -489,6 +592,31 @@ def test_privacy_switch_off_means_no_http_call_for_gemini_and_ollama(
     job = context.ingest.import_file(actor, str(pdf))
     assert job.status == "done"
     assert requests == []
+
+
+def test_invalid_json_from_gemini_assistant_reply_falls_back_safely(
+    context, actor, fake_keyring, monkeypatch
+):
+    _add_document(
+        context,
+        "Water Bill Invoice",
+        ["Lagos Water Board invoice number WB-2041 water bill."],
+    )
+    context.ai_settings.save_settings(
+        actor,
+        provider="gemini",
+        gemini_model="gemini-test-model",
+        gemini_api_key=SECRET_KEY,
+    )
+    context.assistant.set_allow_documents_ai(actor, True)
+    models = FakeModels(reply="not valid json")
+    patch_gemini_client(monkeypatch, models)
+    result = context.assistant.ask(
+        actor, "What is the invoice number for the water bill?"
+    )
+    assert result.insufficient is True
+    assert result.answer == strings.t("assistant_insufficient")
+    assert result.citations == ()
 
 
 def test_assistant_uses_ollama_through_mocked_http_when_switch_is_on(
@@ -561,6 +689,57 @@ def test_settings_screen_saves_key_without_showing_it_and_tests_connection(
     assert screen.message_label.text() == t("settings_test_ok")
     qtbot.mouseClick(screen.back_button, Qt.MouseButton.LeftButton)
     assert window.current_screen() is window.home
+
+
+def test_settings_screen_shows_free_tier_consent_and_local_usage(
+    qtbot, context, actor, fake_keyring, monkeypatch, qapp
+):
+    context.theme.apply(qapp)
+    models = FakeModels(reply='{"ok": true}')
+    patch_gemini_client(monkeypatch, models)
+    context.ai_settings.save_settings(
+        actor,
+        provider="gemini",
+        gemini_model="gemini-test-model",
+        gemini_api_key=SECRET_KEY,
+    )
+    context.ai_settings.test_connection(actor)
+    window = MainWindow(ai_settings=context.ai_settings, actor=actor)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.mouseClick(window.home.settings_button, Qt.MouseButton.LeftButton)
+    screen = window.settings
+    assert "Google may use" in screen.consent_label.text()
+    assert "test documents only" in screen.consent_label.text()
+    assert "today: 1" in screen.usage_label.text()
+    assert "no limit" in screen.usage_label.text().lower()
+
+
+def test_assistant_with_provider_none_shows_pages_and_highlighted_snippets_on_screen(
+    qtbot, context, actor, qapp
+):
+    context.theme.apply(qapp)
+    _add_document(
+        context,
+        "Water Bill Invoice",
+        ["Lagos Water Board invoice number WB-2041 water bill."],
+    )
+    window = MainWindow(assistant=context.assistant, actor=actor)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.mouseClick(window.home.buttons["ask"], Qt.MouseButton.LeftButton)
+    window.assistant.question_input.setText("What is the invoice number for the water bill?")
+    qtbot.mouseClick(window.assistant.ask_button, Qt.MouseButton.LeftButton)
+    assert window.assistant.answer_label.text() == t("assistant_no_ai")
+    assert window.assistant.sources_list.count() == 1
+    item = window.assistant.sources_list.item(0)
+    widget = window.assistant.sources_list.itemWidget(item)
+    assert widget is not None
+    assert "<mark>" in widget.text()
+    assert "invoice" in widget.text().lower()
+    assert item.text() == t(
+        "assistant_source_item", title="Water Bill Invoice", page=1
+    )
 
 
 def test_settings_screen_is_read_only_for_operators(

@@ -27,7 +27,6 @@ FOUNDATIONAL_TABLES = {
 }
 
 LATER_PHASE_TABLES = {
-    "usage_ledger",
     "page_embeddings",
 }
 
@@ -59,6 +58,22 @@ def test_later_phase_tables_are_not_created_in_phase_0(db):
     names = _table_names(db.engine)
     leaked = LATER_PHASE_TABLES & names
     assert not leaked, f"later-phase tables created too early: {leaked}"
+
+
+def test_usage_ledger_table_exists_for_local_usage_counts(db):
+    names = _table_names(db.engine)
+    assert "usage_ledger" in names
+    with db.engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO usage_ledger (feature, units, at) "
+                "VALUES ('gemini_calls', 1, '2026-12-24T10:00:00+00:00')"
+            )
+        )
+        total = conn.execute(
+            text("SELECT SUM(units) FROM usage_ledger WHERE feature = 'gemini_calls'")
+        ).scalar_one()
+    assert total == 1
 
 
 def test_pages_fts_is_a_regular_fts5_table(db):

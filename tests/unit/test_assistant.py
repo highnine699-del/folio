@@ -316,8 +316,8 @@ def test_allow_documents_switch_is_supervisor_only(context, actor, operator):
     assert context.assistant.status(operator)["allow_documents_ai"] is True
 
 
-def test_no_provider_configured_says_what_is_needed(context, actor):
-    _add_document(
+def test_no_provider_configured_shows_top_pages_with_snippets(context, actor):
+    doc_id, page_ids = _add_document(
         context,
         "Water Bill Invoice",
         ["Lagos Water Board invoice number WB-2041 water bill."],
@@ -325,9 +325,29 @@ def test_no_provider_configured_says_what_is_needed(context, actor):
     result = context.assistant.ask(
         actor, "What is the invoice number for the water bill?"
     )
-    assert result.needs_provider is True
+    assert result.needs_provider is False
+    assert result.no_ai is True
+    assert result.insufficient is False
     assert result.citations == ()
-    assert result.answer == strings.t("assistant_no_provider")
+    assert result.answer == "No AI is set up. Here are the most relevant pages."
+    assert result.answer == strings.t("assistant_no_ai")
+    assert len(result.sources) == 1
+    source = result.sources[0]
+    assert source.document_id == doc_id
+    assert source.page_id == page_ids[0]
+    assert "<mark>" in source.snippet
+    assert "invoice" in source.snippet.lower()
+    rows = [row for row in _audit_rows(context) if row.action == "ask_assistant"]
+    assert len(rows) == 1
+    assert rows[0].target == f"document:{doc_id}"
+
+
+def test_no_provider_with_weak_retrieval_shows_insufficient_message(context, actor):
+    _add_document(context, "Water Bill Invoice", ["Lagos Water Board invoice."])
+    result = context.assistant.ask(actor, "What is the capital city of France?")
+    assert result.insufficient is True
+    assert result.answer == strings.t("assistant_insufficient")
+    assert result.sources == ()
 
 
 def test_unavailable_provider_says_what_is_needed(context, actor):

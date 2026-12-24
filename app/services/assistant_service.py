@@ -24,6 +24,7 @@ from app.services.assistant_retrieval import (
     MAX_PAGE_CHARS,
     MIN_COVERAGE,
     RetrievedPage,
+    highlight_snippet,
     retrieve_pages,
 )
 from app.services.audit_service import AuditService
@@ -50,6 +51,7 @@ class AssistantSource:
     document_id: int
     title: str
     page_no: int
+    snippet: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class AssistantAnswer:
     insufficient: bool = False
     needs_provider: bool = False
     needs_permission: bool = False
+    no_ai: bool = False
 
 
 AskResult = AssistantAnswer
@@ -149,6 +152,42 @@ class AssistantService:
         self._audit_safe(actor, "admin", "set_allow_documents_ai", value)
         return {"allow_documents_ai": bool(enabled)}
 
+    def _audit_sources(self, actor: ActorContext, sources: tuple[AssistantSource, ...]) -> None:
+        audited_documents: list[int] = []
+        for source in sources:
+            if source.document_id in audited_documents:
+                continue
+            audited_documents.append(source.document_id)
+            self._audit_safe(
+                actor, "read", "ask_assistant", f"document:{source.document_id}"
+            )
+
+    def _pages_answer(
+        self,
+        actor: ActorContext,
+        question: str,
+        pages: list[RetrievedPage] | tuple[RetrievedPage, ...],
+        message: str,
+    ) -> AssistantAnswer:
+        """No-AI result: top pages with highlighted snippets and a plain message."""
+        sources = tuple(
+            AssistantSource(
+                page_id=page.page_id,
+                document_id=page.document_id,
+                title=page.title,
+                page_no=page.page_no,
+                snippet=highlight_snippet(page.text, question),
+            )
+            for page in pages
+        )
+        self._audit_sources(actor, sources)
+        return AssistantAnswer(
+            answer=message,
+            sources=sources,
+            insufficient=False,
+            no_ai=True,
+        )
+
     @authorize("ask_assistant")
     def ask(
         self,
@@ -164,24 +203,34 @@ class AssistantService:
         provider = kwargs.get("provider")
         if provider is None:
             if self._settings is not None:
-                provider = provider_from_settings(self._settings)
+                provider = provider_from_settings(
+                    self._settings, session_factory=self._session_factory
+                )
             else:
                 provider = create_provider(self._provider_name())
-        if provider is None or getattr(provider, "name", "none") == "none":
+        if not text_question:
             return AssistantAnswer(
-                answer=strings.t("assistant_no_provider"),
-                insufficient=True,
-                needs_provider=True,
+                answer=strings.t("assistant_question_required"), insufficient=True
             )
+
+        # No AI set up (or unknown): show the most relevant pages and snippets.
+        if provider is None or getattr(provider, "name", "none") == "none":
+            pages = retrieve_pages(
+                self._session_factory, text_question, min_coverage=MIN_COVERAGE
+            )
+            if not pages:
+                return AssistantAnswer(
+                    answer=strings.t("assistant_insufficient"), insufficient=True
+                )
+            return self._pages_answer(
+                actor, text_question, pages, strings.t("assistant_no_ai")
+            )
+
         if not self._allow_documents_ai():
             return AssistantAnswer(
                 answer=strings.t("assistant_permission_required"),
                 insufficient=True,
                 needs_permission=True,
-            )
-        if not text_question:
-            return AssistantAnswer(
-                answer=strings.t("assistant_question_required"), insufficient=True
             )
 
         pages = retrieve_pages(
@@ -197,10 +246,15 @@ class AssistantService:
             raw = provider.suggest(text=prompt, rule_suggestion={"task": "assistant"})
         except FolioError as exc:
             if exc.message == strings.t("error_ai_provider_not_ready"):
-                return AssistantAnswer(
-                    answer=strings.t("assistant_no_provider"),
-                    insufficient=True,
-                    needs_provider=True,
+                return self._pages_answer(
+                    actor, text_question, pages, strings.t("assistant_no_ai")
+                )
+            if exc.message == strings.t("error_ai_quota"):
+                return self._pages_answer(
+                    actor,
+                    text_question,
+                    pages,
+                    strings.t("assistant_rate_limit_fallback"),
                 )
             logger.warning("Assistant provider failed: %s", type(exc).__name__)
             return AssistantAnswer(
@@ -238,17 +292,11 @@ class AssistantService:
                 document_id=by_id[page_id].document_id,
                 title=by_id[page_id].title,
                 page_no=by_id[page_id].page_no,
+                snippet=highlight_snippet(by_id[page_id].text, text_question),
             )
             for page_id in citations
         )
-        audited_documents: list[int] = []
-        for source in sources:
-            if source.document_id in audited_documents:
-                continue
-            audited_documents.append(source.document_id)
-            self._audit_safe(
-                actor, "read", "ask_assistant", f"document:{source.document_id}"
-            )
+        self._audit_sources(actor, sources)
         return AssistantAnswer(
             answer=parsed.answer,
             citations=citations,

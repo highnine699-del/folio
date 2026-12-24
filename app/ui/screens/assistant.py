@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -180,16 +181,33 @@ class AssistantScreen(QWidget):
             self.sources_heading.setVisible(True)
             self.sources_list.setVisible(True)
             for source in sources:
+                title = source.title or t("find_untitled")
                 item = QListWidgetItem(
                     t(
                         "assistant_source_item",
-                        title=source.title or t("find_untitled"),
+                        title=title,
                         page=source.page_no,
                     )
                 )
                 item.setData(Qt.ItemDataRole.UserRole, source.document_id)
                 item.setData(int(Qt.ItemDataRole.UserRole) + 1, source.page_no)
                 self.sources_list.addItem(item)
+                snippet = str(getattr(source, "snippet", "") or "")
+                if snippet:
+                    label = QLabel()
+                    label.setObjectName("assistantSnippet")
+                    label.setTextFormat(Qt.TextFormat.RichText)
+                    label.setWordWrap(True)
+                    label.setText(
+                        f"<b>{escape(title)} — Page {int(source.page_no)}</b>"
+                        f"<br>{snippet}"
+                    )
+                    label.setAttribute(
+                        Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+                    )
+                    label.setStyleSheet("background: transparent;")
+                    label.setMinimumHeight(56)
+                    self.sources_list.setItemWidget(item, label)
 
     def _open_source(self, item: QListWidgetItem) -> None:
         document_id = item.data(Qt.ItemDataRole.UserRole)

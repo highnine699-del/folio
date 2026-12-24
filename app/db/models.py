@@ -253,6 +253,15 @@ class AppSetting(Base):
     value: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class UsageLedger(Base):
+    __tablename__ = "usage_ledger"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    feature: Mapped[str] = mapped_column(Text, nullable=False)
+    units: Mapped[int] = mapped_column(Integer, nullable=False)
+    at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow)
+
+
 # Exact Phase 7 definitions from specification 16.5A.
 class Automation(Base):
     __tablename__ = "automations"

@@ -692,3 +692,85 @@ and any new dependency.
    Start Ollama with a different model name in Settings: you see "Ollama does
    not have that model."
 10. Check the log files and the database: no API key appears in either.
+
+### D-043 Zero-cost AI rules: no-AI pages, free-tier Gemini and local Ollama
+This record replaces the provider rules in D-042 where they differ. Everything
+in Folio works at zero cost. No paid provider is implemented.
+- **Fully usable with `ai_provider = none`.** The app does not require AI.
+  With no AI set up, Ask for Help still runs the same safe FTS5 retrieval and
+  shows the top retrieved pages (up to 6) with clickable titles, page numbers
+  and highlighted snippets (`<mark>` around question words). The plain message
+  is: **"No AI is set up. Here are the most relevant pages."** Empty or weak
+  retrieval still returns the insufficient-evidence reply. The no-AI path
+  works with the document privacy switch off because no text leaves the
+  computer; one `read` audit row is written per shown document. This is the
+  default and works offline with zero cost.
+- **GeminiProvider (free tier, `google-genai`).** The installed package API is
+  used as in D-042. The model name is the setting `gemini_model`; the key is
+  entered by a supervisor in Settings and kept in the keyring only (service
+  `folio`, key `ai:gemini_api_key`), never shown again and never logged. Test
+  Connection is in Settings. Plain messages cover no internet, bad key, quota
+  or rate limit (429) and timeout (30 s). On a 429 the provider waits
+  `RETRY_DELAY_SECONDS = 2.0` and retries once. If the retry is also a 429,
+  Ask for Help falls back to the no-AI page list, marks it `no_ai`, and shows:
+  **"The AI helper is over its limit or rate limit right now. Here are the
+  most relevant pages."** Phase 3 and Email Assist JSON errors keep their
+  rule fallback. No hard-coded call limit is applied.
+- **Local daily usage counter.** The `usage_ledger` table from the
+  specification is created by migration `0010_usage_ledger`. Each Gemini API
+  attempt (including a retry) adds one row with `feature = "gemini_calls"`,
+  `units = 1` and the UTC time. Settings shows "Gemini calls today: N
+  (total: M). This is a local count only. There is no limit in Folio." The
+  count is for the user to see usage; it is never a hard limit and there is no
+  billing or wallet.
+- **Free-tier consent text.** Settings tells the supervisor plainly:
+  **"Gemini free tier: Google may use the text you send to improve its
+  products. Use Gemini with test documents only."** This text is shown with
+  the Gemini fields in the Settings screen.
+- **OllamaProvider (local, zero cost, `httpx`).** Talks to
+  `http://localhost:11434` with a 30-second timeout and `format: "json"`.
+  The model name is the setting `ollama_model`. No key is needed. Plain
+  messages say when Ollama is not running or when the model is missing. It
+  respects the same privacy switches as Gemini.
+- **Provider registry.** `PROVIDER_REGISTRY` in `app/ai/providers.py` maps a
+  provider setting name to a builder function. `register_provider(name,
+  builder)` adds a provider; `create_provider` and `provider_from_settings`
+  read the registry only, so a later paid provider can be added in its own
+  module without changing any service. The registry currently holds only the
+  free providers `none`, `gemini` and `ollama`; no paid provider is built.
+- **Privacy switches unchanged.** `allow_ai_read_documents` and
+  `email_assist_allow_ai` stay off by default and are checked before any text
+  leaves the computer, for both Gemini and Ollama. With a switch off, no HTTP
+  call is made. The no-AI page list makes no network call.
+
+#### Ollama install steps (manual, local and zero cost)
+1. Download Ollama for Windows from https://ollama.com/download and install
+   it. A modest laptop CPU is enough for a small model; no GPU is needed.
+2. Open a terminal and pull a small model. Suggested small model:
+   **`llama3.2:1b`** (about 1.3 GB). Other small options are `qwen2.5:1.5b`
+   or `gemma3:1b`. Run:
+   `ollama pull llama3.2:1b`
+3. Check the model is installed:
+   `ollama list`
+   It should show `llama3.2:1b`.
+4. In Folio, sign in as a supervisor, open Settings, choose **Ollama (this
+   computer)** and type `llama3.2:1b` as the Ollama model name. Save.
+5. Click **Test Connection**. Folio calls `http://localhost:11434/api/tags`
+   and checks the model is listed.
+6. Stop Ollama and click Test Connection again to see the plain "Ollama is
+   not running" message.
+
+### Later, paid
+These items cost money or need a paid account and are not part of the free
+build:
+- **Google security review for public Gmail release.** The Gmail read and
+  draft scopes need a Google OAuth verification and a security assessment
+  before the app can be released to the public.
+- **Code signing certificate.** A paid code-signing certificate is needed so
+  Windows does not warn about an unknown publisher when staff run the
+  installer.
+- **Paid AI tier.** A paid Gemini (or other) tier for higher limits and
+  stronger data terms. It would be added through `register_provider` without
+  touching services, and would need its own consent text and usage record.
+- **Hosting.** A server or cloud service if Folio later gets shared sync,
+  remote backups or a hosted web part. The current build is local only.

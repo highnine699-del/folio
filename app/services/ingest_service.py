@@ -817,7 +817,9 @@ class IngestService:
             except FolioError:
                 provider_name = "none"
         if allow_documents_ai and self._settings is not None:
-            provider = provider_from_settings(self._settings)
+            provider = provider_from_settings(
+                self._settings, session_factory=self._session_factory
+            )
         else:
             provider = create_provider(provider_name)
         suggestion = suggest.suggest_document(text, self._config, provider=provider)

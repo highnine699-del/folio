@@ -13,6 +13,7 @@ coverage threshold was chosen from the measurement fixture in
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 
@@ -193,6 +194,38 @@ def coverage_for_terms(terms: list[str], body: str) -> float:
     words = _page_words(body)
     found = sum(1 for term in terms if _term_found(term, words))
     return found / len(terms)
+
+
+SNIPPET_CHARS = 240
+
+
+def highlight_snippet(body: str, question: str, max_chars: int = SNIPPET_CHARS) -> str:
+    """Return an HTML-escaped snippet with question words marked with <mark>."""
+    raw = str(body or "")
+    terms = question_terms(question)
+    start = 0
+    if terms:
+        for match in _WORD_RE.finditer(raw):
+            word = match.group(0).lower()
+            if any(_term_found(term, {word}) for term in terms):
+                start = max(0, match.start() - max_chars // 4)
+                break
+    snippet = raw[start : start + max_chars]
+    if start > 0:
+        snippet = "..." + snippet
+    if start + max_chars < len(raw):
+        snippet = snippet + "..."
+    escaped = html.escape(snippet)
+    if not terms:
+        return escaped
+
+    def mark(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if any(_term_found(term, {word.lower()}) for term in terms):
+            return f"<mark>{word}</mark>"
+        return word
+
+    return _WORD_RE.sub(mark, escaped)
 
 
 def retrieve_pages(
