@@ -148,6 +148,8 @@ def map_gemini_error(exc: Exception) -> FolioError:
         return FolioError(strings.t("error_ai_bad_key"))
     if code == 429 or "RESOURCE_EXHAUSTED" in text or "RATE LIMIT" in text:
         return FolioError(strings.t("error_ai_quota"), retryable=True)
+    if code == 404 or status == "NOT_FOUND":
+        return FolioError(strings.t("error_ai_gemini_model_not_found"))
     if api_error:
         if code in (408, 504):
             return FolioError(strings.t("error_ai_timeout"), retryable=True)

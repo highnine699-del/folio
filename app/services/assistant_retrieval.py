@@ -200,7 +200,12 @@ SNIPPET_CHARS = 240
 
 
 def highlight_snippet(body: str, question: str, max_chars: int = SNIPPET_CHARS) -> str:
-    """Return an HTML-escaped snippet with question words marked with <mark>."""
+    """Return a snippet with question words in <mark>.
+
+    Every part of the document text is HTML-escaped first. Only the escaped
+    words get <mark> markup added, so document text can never inject HTML or
+    links.
+    """
     raw = str(body or "")
     terms = question_terms(question)
     start = 0
@@ -211,21 +216,25 @@ def highlight_snippet(body: str, question: str, max_chars: int = SNIPPET_CHARS) 
                 start = max(0, match.start() - max_chars // 4)
                 break
     snippet = raw[start : start + max_chars]
+    parts: list[str] = []
     if start > 0:
-        snippet = "..." + snippet
-    if start + max_chars < len(raw):
-        snippet = snippet + "..."
-    escaped = html.escape(snippet)
-    if not terms:
-        return escaped
-
-    def mark(match: re.Match[str]) -> str:
+        parts.append(html.escape("..."))
+    last = 0
+    for match in _WORD_RE.finditer(snippet):
+        # Escape the plain text before the word, then the word itself, and
+        # only then add the <mark> markup.
+        parts.append(html.escape(snippet[last : match.start()]))
         word = match.group(0)
-        if any(_term_found(term, {word.lower()}) for term in terms):
-            return f"<mark>{word}</mark>"
-        return word
-
-    return _WORD_RE.sub(mark, escaped)
+        escaped_word = html.escape(word)
+        if terms and any(_term_found(term, {word.lower()}) for term in terms):
+            parts.append(f"<mark>{escaped_word}</mark>")
+        else:
+            parts.append(escaped_word)
+        last = match.end()
+    parts.append(html.escape(snippet[last:]))
+    if start + max_chars < len(raw):
+        parts.append(html.escape("..."))
+    return "".join(parts)
 
 
 def retrieve_pages(

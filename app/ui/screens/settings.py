@@ -93,6 +93,11 @@ class SettingsScreen(QWidget):
         form.addRow(t("settings_ollama_model_label"), self.ollama_model_input)
         layout.addLayout(form)
 
+        self.gemini_model_hint = QLabel(t("settings_gemini_model_hint"))
+        self.gemini_model_hint.setObjectName("settingsGeminiModelHint")
+        self.gemini_model_hint.setWordWrap(True)
+        layout.addWidget(self.gemini_model_hint)
+
         self.key_status_label = QLabel(t("settings_gemini_key_not_set"))
         self.key_status_label.setObjectName("mutedText")
         self.key_status_label.setWordWrap(True)
@@ -173,7 +178,11 @@ class SettingsScreen(QWidget):
         self.ollama_model_input.setText(str(status.get("ollama_model") or ""))
         # Never load the saved key into a widget.
         self.gemini_key_input.clear()
-        if status.get("has_gemini_key"):
+        keyring_ok = bool(status.get("keyring_available", True))
+        self.gemini_key_input.setEnabled(self._is_supervisor and keyring_ok)
+        if not keyring_ok:
+            self.key_status_label.setText(t("settings_keyring_unavailable"))
+        elif status.get("has_gemini_key"):
             self.key_status_label.setText(t("settings_gemini_key_saved"))
         else:
             self.key_status_label.setText(t("settings_gemini_key_not_set"))

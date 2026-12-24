@@ -774,3 +774,35 @@ build:
   touching services, and would need its own consent text and usage record.
 - **Hosting.** A server or cloud service if Folio later gets shared sync,
   remote backups or a hosted web part. The current build is local only.
+
+### D-044 Phase 9 acceptance fixes: snippet escaping, model names and keyring backend
+- **Snippet highlighting** (`highlight_snippet` in `app/services/assistant_retrieval.py`):
+  the snippet is cut from the page text first. Then the text before each word
+  is HTML-escaped, the word itself is HTML-escaped, and only then is
+  `<mark>...</mark>` added around the escaped word. Document text is always
+  escaped before any markup is added, so page text like
+  `<b>x</b> <a href='http://x'>y</a>` cannot inject HTML or links.
+- **Labels do not open links.** The assistant answer label uses plain text.
+  The snippet label uses rich text only for the escaped snippet and the bold
+  title line; it sets `openExternalLinks(False)` and
+  `NoTextInteraction`, so a link in page text is shown as text and never
+  opens.
+- **Model name defaults.** `gemini_model` and `ollama_model` default to an
+  empty string in `app/config.py` and in migration `0009_ai_provider_settings`.
+  No model name is hardcoded. Settings tells the user:
+  "Model names change over time. Check ai.google.dev for the current free
+  Gemini model name." A Gemini 404 or NOT_FOUND reply maps to the plain
+  message "Gemini did not find that model name. Check the model name in
+  Settings. Check ai.google.dev for the current free Gemini model name."
+  Test Connection returns this message. Ollama keeps its plain missing-model
+  message.
+- **Keyring backend choice.** `app/ai/key_store.py` uses the installed
+  `keyring` library. The backend is chosen by `keyring.get_keyring()`:
+  Windows Credential Locker on Windows, Keychain on macOS, Secret Service on
+  Linux. When no OS keyring exists, that function returns
+  `keyring.backends.fail.Keyring` (priority 0). `keyring_available()` detects
+  that case (missing module, error, fail backend, or priority <= 0). When no
+  keyring is available, Settings says "No secure storage is available on this
+  computer. Folio cannot save the Gemini API key. Install or unlock the system
+  keyring and try again.", the key field is disabled, and the service refuses
+  to store a key before saving anything.

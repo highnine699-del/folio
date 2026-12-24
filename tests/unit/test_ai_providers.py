@@ -19,10 +19,13 @@ from app.ai.gemini import GeminiProvider
 from app.ai.ollama import OllamaProvider
 from app.ai.providers import GeminiProvider as FactoryGeminiProvider
 from app.ai.providers import create_provider, provider_from_settings
+from app.config import DEFAULT_SETTINGS
 from app.db.models import AuditLog, Document, Page, PageOcrResult, SourceFile
 from app.errors import FolioError, PermissionDenied
 from app.pipeline import suggest
+from app.security.permissions import SYSTEM_ACTOR
 from app.services import search_index
+from app.services.assistant_retrieval import highlight_snippet
 from app.ui.main_window import MainWindow
 from app.ui.strings import t
 
@@ -180,6 +183,7 @@ def test_gemini_key_is_stored_in_keyring_only_and_never_shown(
             "gemini_model": "gemini-test-model",
             "ollama_model": "",
             "has_gemini_key": True,
+            "keyring_available": True,
             "gemini_calls_today": 0,
             "gemini_calls_total": 0,
         }
@@ -709,6 +713,7 @@ def test_settings_screen_shows_free_tier_consent_and_local_usage(
     window.show()
     qtbot.mouseClick(window.home.settings_button, Qt.MouseButton.LeftButton)
     screen = window.settings
+    assert "ai.google.dev" in screen.gemini_model_hint.text()
     assert "Google may use" in screen.consent_label.text()
     assert "test documents only" in screen.consent_label.text()
     assert "today: 1" in screen.usage_label.text()
@@ -758,3 +763,144 @@ def test_settings_screen_is_read_only_for_operators(
     assert screen.save_button.isEnabled() is False
     assert screen.test_button.isEnabled() is False
     assert screen.permission_label.text() == t("settings_only_supervisor")
+
+
+# -- Phase 9 acceptance fix: escaping, model defaults, model not found and keyring =========
+def test_snippet_escapes_html_before_mark_and_labels_never_open_links(
+    qtbot, context, actor, qapp
+):
+    raw = "Invoice <b>x</b> <a href='http://x'>y</a> water bill"
+    snippet = highlight_snippet(raw, "invoice water bill")
+    assert "&lt;b&gt;x&lt;/b&gt;" in snippet
+    assert "&lt;a href=" in snippet
+    assert "<b>" not in snippet
+    assert "<a href" not in snippet
+    assert "<mark>Invoice</mark>" in snippet or "<mark>invoice</mark>" in snippet
+    assert "<mark>water</mark>" in snippet
+    assert "<mark>bill</mark>" in snippet
+
+    # Service output keeps the escaped snippet too.
+    _add_document(context, "Markup Page", [raw])
+    result = context.assistant.ask(actor, "invoice water bill")
+    assert result.sources
+    assert "<b>" not in result.sources[0].snippet
+    assert "&lt;b&gt;x&lt;/b&gt;" in result.sources[0].snippet
+
+    # The screen label must show escaped text and must not open links.
+    context.theme.apply(qapp)
+    window = MainWindow(assistant=context.assistant, actor=actor)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.mouseClick(window.home.buttons["ask"], Qt.MouseButton.LeftButton)
+    window.assistant.question_input.setText("invoice water bill")
+    qtbot.mouseClick(window.assistant.ask_button, Qt.MouseButton.LeftButton)
+    item = window.assistant.sources_list.item(0)
+    widget = window.assistant.sources_list.itemWidget(item)
+    assert widget is not None
+    assert widget.openExternalLinks() is False
+    assert widget.textInteractionFlags() == Qt.TextInteractionFlag.NoTextInteraction
+    assert "&lt;a href=" in widget.text()
+    assert "<a href" not in widget.text()
+    assert window.assistant.answer_label.openExternalLinks() is False
+    assert (
+        window.assistant.answer_label.textFormat() == Qt.TextFormat.PlainText
+    )
+
+
+def test_model_name_setting_defaults_are_empty(context):
+    assert DEFAULT_SETTINGS["gemini_model"] == ""
+    assert DEFAULT_SETTINGS["ollama_model"] == ""
+    assert context.settings.get(SYSTEM_ACTOR, "gemini_model") == ""
+    assert context.settings.get(SYSTEM_ACTOR, "ollama_model") == ""
+
+
+def test_gemini_model_not_found_gives_plain_message_and_points_to_ai_google_dev(
+    context, actor, fake_keyring, monkeypatch
+):
+    context.ai_settings.save_settings(
+        actor,
+        provider="gemini",
+        gemini_model="gemini-no-such-model",
+        gemini_api_key=SECRET_KEY,
+    )
+    models = FakeModels(
+        error=_api_error(
+            404,
+            "models/gemini-no-such-model is not found for API version v1beta",
+            "NOT_FOUND",
+        )
+    )
+    patch_gemini_client(monkeypatch, models)
+    provider = provider_from_settings(
+        context.settings, session_factory=context.db.session_factory
+    )
+    with pytest.raises(FolioError) as exc:
+        provider.suggest("hello", {"task": "assistant"})
+    assert exc.value.message == strings.t("error_ai_gemini_model_not_found")
+    assert "ai.google.dev" in exc.value.message
+    result = context.ai_settings.test_connection(actor)
+    assert result["ok"] is False
+    assert result["message"] == strings.t("error_ai_gemini_model_not_found")
+    assert "ai.google.dev" in result["message"]
+
+
+def test_no_os_keyring_is_plain_in_settings_and_refuses_to_store_a_key(
+    qtbot, context, actor, monkeypatch, qapp
+):
+    class FailBackend:
+        priority = 0
+
+        def set_password(self, service, key, value):
+            raise AssertionError("must not store a key without an OS keyring")
+
+    class NoKeyringModule:
+        def __init__(self):
+            self.set_calls = 0
+            self.backend = FailBackend()
+
+        def get_keyring(self):
+            return self.backend
+
+        def get_password(self, service, key):
+            return None
+
+        def set_password(self, service, key, value):
+            self.set_calls += 1
+            raise AssertionError("must not store a key without an OS keyring")
+
+        def delete_password(self, service, key):
+            return None
+
+    module = NoKeyringModule()
+    monkeypatch.setattr(key_store, "_keyring", module)
+    status = context.ai_settings.status(actor)
+    assert status["keyring_available"] is False
+    assert status["has_gemini_key"] is False
+    with pytest.raises(FolioError) as exc:
+        context.ai_settings.save_settings(
+            actor,
+            provider="gemini",
+            gemini_model="gemini-test-model",
+            gemini_api_key=SECRET_KEY,
+        )
+    assert exc.value.message == strings.t("error_ai_keyring_unavailable")
+    assert module.set_calls == 0
+    assert context.settings.get(SYSTEM_ACTOR, "ai_provider") == "none"
+    with pytest.raises(FolioError) as exc:
+        context.ai_settings.set_gemini_api_key(actor, SECRET_KEY)
+    assert exc.value.message == strings.t("error_ai_keyring_unavailable")
+    assert module.set_calls == 0
+
+    context.theme.apply(qapp)
+    window = MainWindow(ai_settings=context.ai_settings, actor=actor)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.mouseClick(window.home.settings_button, Qt.MouseButton.LeftButton)
+    screen = window.settings
+    assert screen.key_status_label.text() == t("settings_keyring_unavailable")
+    assert "No secure storage is available" in screen.key_status_label.text()
+    assert screen.gemini_key_input.isEnabled() is False
+    screen.gemini_key_input.setText(SECRET_KEY)
+    qtbot.mouseClick(screen.save_button, Qt.MouseButton.LeftButton)
+    assert screen.message_label.text() == t("error_ai_keyring_unavailable")
+    assert module.set_calls == 0

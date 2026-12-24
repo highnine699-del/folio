@@ -61,6 +61,9 @@ class AiSettingsService:
             "has_gemini_key": key_store.has_gemini_api_key(
                 keyring_module=self._keyring_module
             ),
+            "keyring_available": key_store.keyring_available(
+                keyring_module=self._keyring_module
+            ),
             "gemini_calls_today": usage_today(
                 self._session_factory, GEMINI_CALLS_FEATURE
             ),
@@ -92,13 +95,18 @@ class AiSettingsService:
             ollama_model = kwargs.get("ollama_model", self._get("ollama_model", ""))
         if gemini_api_key is None:
             gemini_api_key = kwargs.get("gemini_api_key")
+        new_key = str(gemini_api_key or "").strip()
+        if new_key and not key_store.keyring_available(
+            keyring_module=self._keyring_module
+        ):
+            raise ValidationError(strings.t("error_ai_keyring_unavailable"))
 
         self._settings.set(SYSTEM_ACTOR, "ai_provider", cleaned)
         self._settings.set(SYSTEM_ACTOR, "gemini_model", str(gemini_model or "").strip())
         self._settings.set(SYSTEM_ACTOR, "ollama_model", str(ollama_model or "").strip())
-        if gemini_api_key is not None and str(gemini_api_key).strip():
+        if new_key:
             key_store.set_gemini_api_key(
-                str(gemini_api_key).strip(), keyring_module=self._keyring_module
+                new_key, keyring_module=self._keyring_module
             )
             self._audit_safe(actor, "set_ai_api_key", "provider:gemini")
         self._audit_safe(actor, "save_ai_settings", f"provider:{cleaned}")
@@ -114,6 +122,8 @@ class AiSettingsService:
         value = str(api_key or "").strip()
         if not value:
             raise ValidationError(strings.t("error_ai_key_required"))
+        if not key_store.keyring_available(keyring_module=self._keyring_module):
+            raise ValidationError(strings.t("error_ai_keyring_unavailable"))
         key_store.set_gemini_api_key(value, keyring_module=self._keyring_module)
         self._audit_safe(actor, "set_ai_api_key", "provider:gemini")
         return self.status(actor)

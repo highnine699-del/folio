@@ -93,6 +93,8 @@ class AssistantScreen(QWidget):
         self.answer_label = QLabel("")
         self.answer_label.setObjectName("assistantAnswer")
         self.answer_label.setWordWrap(True)
+        self.answer_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.answer_label.setOpenExternalLinks(False)
         self.answer_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
@@ -197,6 +199,10 @@ class AssistantScreen(QWidget):
                     label = QLabel()
                     label.setObjectName("assistantSnippet")
                     label.setTextFormat(Qt.TextFormat.RichText)
+                    label.setOpenExternalLinks(False)
+                    label.setTextInteractionFlags(
+                        Qt.TextInteractionFlag.NoTextInteraction
+                    )
                     label.setWordWrap(True)
                     label.setText(
                         f"<b>{escape(title)} — Page {int(source.page_no)}</b>"
