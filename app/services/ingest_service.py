@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
-from app.ai.providers import create_provider
+from app.ai.providers import create_provider, provider_from_settings
 from app.config import AppConfig
 from app.db.models import (
     Document,
@@ -816,7 +816,10 @@ class IngestService:
                 provider_name = self._settings.get(SYSTEM_ACTOR, "ai_provider")
             except FolioError:
                 provider_name = "none"
-        provider = create_provider(provider_name)
+        if allow_documents_ai and self._settings is not None:
+            provider = provider_from_settings(self._settings)
+        else:
+            provider = create_provider(provider_name)
         suggestion = suggest.suggest_document(text, self._config, provider=provider)
 
         if self._is_cancelled(job_id):

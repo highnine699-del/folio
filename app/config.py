@@ -22,6 +22,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "ocr_language": "eng",
     "ocr_confidence_threshold": "70",
     "ai_provider": "none",
+    "gemini_model": "",
+    "ollama_model": "",
     "email_assist_enabled": "off",
     "email_assist_allow_ai": "off",
     "allow_ai_read_documents": "off",

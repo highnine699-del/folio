@@ -13,6 +13,7 @@ from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
 from app.logging_setup import setup_logging
 from app.security.permissions import SYSTEM_ACTOR
+from app.services.ai_settings_service import AiSettingsService
 from app.services.archive_service import ArchiveService
 from app.services.assistant_service import AssistantService
 from app.services.audit_service import AuditService
@@ -51,6 +52,7 @@ class AppContext:
     letters: LetterService
     connectors: ConnectorService
     assistant: AssistantService
+    ai_settings: AiSettingsService
     automations: AutomationService
     runner: JobRunner
     tasks: BackgroundTasks
@@ -88,6 +90,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     letters = LetterService(factory, config, audit)
     connectors = ConnectorService(factory, config, settings, audit, ingest=ingest)
     assistant = AssistantService(factory, config, settings, audit)
+    ai_settings = AiSettingsService(factory, settings, audit)
     automation_runner = AutomationRunner(
         factory,
         actor=SYSTEM_ACTOR,
@@ -129,6 +132,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         letters=letters,
         connectors=connectors,
         assistant=assistant,
+        ai_settings=ai_settings,
         automations=automations,
         runner=runner,
         tasks=tasks,
@@ -172,6 +176,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         automations=context.automations,
         email_assist=context.email_assist,
         assistant=context.assistant,
+        ai_settings=context.ai_settings,
     )
     windows.append(main_window)
     main_window.show()

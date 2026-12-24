@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 
 from app import strings
-from app.ai.providers import NoneProvider, UnavailableProvider, create_provider
+from app.ai.providers import GeminiProvider, NoneProvider, create_provider
 from app.ai.validation import parse_ai_suggestion
 from app.errors import ValidationError
 from app.pipeline import naming, suggest
@@ -209,9 +209,10 @@ def test_bad_ai_reply_keeps_rule_suggestions(context):
     assert result.source == "rules"
 
 
-def test_unavailable_ai_provider_keeps_rule_suggestions(context):
+def test_gemini_provider_without_a_key_keeps_rule_suggestions(context):
     provider = create_provider("gemini")
-    assert isinstance(provider, UnavailableProvider)
+    assert isinstance(provider, GeminiProvider)
+    assert provider.name == "gemini"
     text = "PAYMENT RECEIPT 12/03/2026 accounts"
     rules = suggest.suggest_from_text(text, context.config)
     result = suggest.suggest_document(text, context.config, provider=provider)
@@ -219,7 +220,7 @@ def test_unavailable_ai_provider_keeps_rule_suggestions(context):
     assert result.source == "rules"
     with pytest.raises(Exception) as exc:
         provider.suggest(text, rules)
-    assert strings.t("error_ai_provider_not_ready") == getattr(exc.value, "message", "")
+    assert strings.t("error_ai_gemini_key_missing") == getattr(exc.value, "message", "")
 
 
 def test_suggestion_fields_are_cleaned(context):

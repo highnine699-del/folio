@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.ai.assistant_validation import parse_assistant_answer
-from app.ai.providers import create_provider
+from app.ai.providers import create_provider, provider_from_settings
 from app.errors import FolioError, ValidationError
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.assistant_retrieval import (
@@ -163,7 +163,10 @@ class AssistantService:
         text_question = str(question or "").strip()
         provider = kwargs.get("provider")
         if provider is None:
-            provider = create_provider(self._provider_name())
+            if self._settings is not None:
+                provider = provider_from_settings(self._settings)
+            else:
+                provider = create_provider(self._provider_name())
         if provider is None or getattr(provider, "name", "none") == "none":
             return AssistantAnswer(
                 answer=strings.t("assistant_no_provider"),
@@ -201,7 +204,14 @@ class AssistantService:
                 )
             logger.warning("Assistant provider failed: %s", type(exc).__name__)
             return AssistantAnswer(
-                answer=strings.t("assistant_provider_failed"), insufficient=True
+                answer=exc.message,
+                insufficient=True,
+                needs_provider=exc.message
+                in (
+                    strings.t("error_ai_gemini_key_missing"),
+                    strings.t("error_ai_gemini_model_missing"),
+                    strings.t("error_ai_ollama_model_missing"),
+                ),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Assistant provider failed: %s", type(exc).__name__)

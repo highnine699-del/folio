@@ -342,7 +342,8 @@ def test_unavailable_provider_says_what_is_needed(context, actor):
         actor, "What is the invoice number for the water bill?"
     )
     assert result.needs_provider is True
-    assert result.answer == strings.t("assistant_no_provider")
+    assert result.insufficient is True
+    assert result.answer == strings.t("error_ai_gemini_key_missing")
 
 
 def test_phase_3_ocr_text_is_not_sent_to_provider_until_switch_is_on(
@@ -378,7 +379,18 @@ def test_phase_3_ocr_text_is_not_sent_to_provider_until_switch_is_on(
             return original_create_provider(name)
         return recording
 
+    def fake_provider_from_settings(settings, **kwargs):
+
+        name = settings.get(SYSTEM_ACTOR, "ai_provider")
+        names.append(str(name or "none").strip().lower())
+        if (name or "none").strip().lower() in ("", "none"):
+            return original_create_provider(name)
+        return recording
+
     monkeypatch.setattr(ingest_module, "create_provider", fake_create_provider)
+    monkeypatch.setattr(
+        ingest_module, "provider_from_settings", fake_provider_from_settings
+    )
     context.settings.set(SYSTEM_ACTOR, "ai_provider", "gemini")
 
     # Switch is off: OCR text is never sent to the provider.

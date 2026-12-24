@@ -62,6 +62,10 @@ class HomeScreen(QWidget):
         self.automations_button.setObjectName("linkButton")
         self.automations_button.clicked.connect(lambda: self.navigate.emit("automations"))
         links.addWidget(self.automations_button)
+        self.settings_button = QPushButton(t("home_settings_link"))
+        self.settings_button.setObjectName("linkButton")
+        self.settings_button.clicked.connect(lambda: self.navigate.emit("settings"))
+        links.addWidget(self.settings_button)
         layout.addLayout(links)
         layout.addStretch(1)
 

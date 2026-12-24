@@ -18,6 +18,7 @@ from app.ui.screens.placeholders import PlaceholderScreen
 from app.ui.screens.reading import ReadingScreen
 from app.ui.screens.review import ReviewScreen
 from app.ui.screens.scan import ScanScreen
+from app.ui.screens.settings import SettingsScreen
 from app.ui.screens.viewer import DocumentViewerScreen
 from app.ui.strings import t
 
@@ -42,6 +43,7 @@ class MainWindow(QMainWindow):
         automations: Any = None,
         email_assist: Any = None,
         assistant: Any = None,
+        ai_settings: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -54,6 +56,7 @@ class MainWindow(QMainWindow):
         self._automations_service = automations
         self._email_assist_service = email_assist or connectors
         self._assistant_service = assistant
+        self._ai_settings_service = ai_settings
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -111,6 +114,10 @@ class MainWindow(QMainWindow):
             self.automations.back_requested.connect(self.go_home)
         self.stack.addWidget(self.automations)
 
+        self.settings = SettingsScreen(ai_settings=ai_settings, actor=actor)
+        self.settings.back_requested.connect(self.go_home)
+        self.stack.addWidget(self.settings)
+
         self.placeholders: dict[str, PlaceholderScreen] = {}
         for key, title_key in PLACEHOLDER_TITLES.items():
             screen = PlaceholderScreen(title_key)
@@ -146,6 +153,10 @@ class MainWindow(QMainWindow):
         if key == "automations":
             self.stack.setCurrentWidget(self.automations)
             self.automations.refresh()
+            return
+        if key == "settings":
+            self.stack.setCurrentWidget(self.settings)
+            self.settings.refresh()
             return
         screen = self.placeholders.get(key)
         if screen is None:

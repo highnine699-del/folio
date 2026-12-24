@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import strings
 from app.ai.email_validation import parse_ai_priority
-from app.ai.providers import create_provider
+from app.ai.providers import create_provider, provider_from_settings
 from app.connectors.email_rules import (
     build_reply_draft,
     classify_with_rules,
@@ -976,8 +976,11 @@ class ConnectorService:
             return rule_priority, "rules"
         provider_obj = provider
         if provider_obj is None:
-            provider_name = self._setting_get("ai_provider", "none") or "none"
-            provider_obj = create_provider(provider_name)
+            if self._settings is not None:
+                provider_obj = provider_from_settings(self._settings)
+            else:
+                provider_name = self._setting_get("ai_provider", "none") or "none"
+                provider_obj = create_provider(provider_name)
         if provider_obj is None or getattr(provider_obj, "name", "none") == "none":
             return rule_priority, "rules"
         try:

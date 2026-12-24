@@ -54,6 +54,8 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     # Phase 9: Ask for Help assistant and its document privacy switch.
     "ask_assistant": _row(True, True, False),
     "manage_ai_privacy": _row(False, True, False),
+    # Phase 9 providers: provider, model names and the keyring-only API key.
+    "manage_ai_settings": _row(False, True, False),
     "manage_automations": _row(False, True, False),
     "view_automation_runs": _row(True, True, False),
     "run_automations": _row(False, True, True),

@@ -85,7 +85,8 @@ def test_ai_provider_setting_none_keeps_rules_and_other_names_keep_rules(
     from app.ai.providers import UnavailableProvider, create_provider
 
     assert create_provider("none").name == "none"
-    assert isinstance(create_provider("ollama"), UnavailableProvider)
+    assert create_provider("ollama").name == "ollama"
+    assert isinstance(create_provider("unknown-provider"), UnavailableProvider)
 
 
 # -- review item ---------------------------------------------------------

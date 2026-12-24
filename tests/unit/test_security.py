@@ -166,6 +166,7 @@ MATRIX_SPOT_CHECKS = [
     ("prioritise_email", {"operator": False, "supervisor": True, "system": True}),
     ("ask_assistant", {"operator": True, "supervisor": True, "system": False}),
     ("manage_ai_privacy", {"operator": False, "supervisor": True, "system": False}),
+    ("manage_ai_settings", {"operator": False, "supervisor": True, "system": False}),
     ("run_retention", {"operator": False, "supervisor": True, "system": False}),
 ]
 

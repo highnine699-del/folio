@@ -620,3 +620,75 @@ and any new dependency.
   showing document title and page (`<title> — Page <n>`). Choosing a source
   opens `DocumentViewerScreen` at that page. Insufficient-evidence and
   no-provider messages use strings from `app/strings.py`.
+
+### D-042 Real AI providers: Gemini and Ollama (Phase 9 providers)
+- Providers (`app/ai/providers.py`): settings key `ai_provider` accepts `none`,
+  `gemini` and `ollama`. `none` keeps the built-in rules. Unknown names still
+  give the plain not-ready message and the rules are used. Building a provider
+  from settings makes no network call.
+- Gemini (`app/ai/gemini.py`, `google-genai`): uses the installed package API
+  `genai.Client(api_key=..., http_options=types.HttpOptions(timeout=30000))`
+  and `client.models.generate_content(model=..., contents=..., config=
+  types.GenerateContentConfig(response_mime_type="application/json"))`.
+  The timeout is 30 seconds (`HttpOptions.timeout` is in milliseconds).
+  The model comes from the setting `gemini_model`; no model name is hardcoded.
+  The API key is read from the keyring. Errors map to plain messages:
+  401/403 or invalid key -> `error_ai_bad_key`; 429 or RESOURCE_EXHAUSTED ->
+  `error_ai_quota`; timeout -> `error_ai_timeout`; connection failure ->
+  `error_ai_no_internet`; other API errors -> `error_ai_service`. Replies are
+  checked by the existing strict JSON validators; a bad reply falls back to
+  rules or the insufficient-evidence reply.
+- Ollama (`app/ai/ollama.py`, `httpx`): talks to `http://localhost:11434`
+  with a 30-second timeout. `suggest` posts to `/api/generate` with
+  `stream: false` and `format: "json"`. `test_connection` gets `/api/tags`
+  and checks that the model is installed. The model comes from the setting
+  `ollama_model`; no model name is hardcoded. No key is needed.
+  Connection failure -> `error_ai_ollama_not_running`; 404 or "model not
+  found" -> `error_ai_ollama_no_model`; 429 -> `error_ai_quota`; timeout ->
+  `error_ai_timeout`; other errors -> `error_ai_service`.
+- Key storage (`app/ai/key_store.py`): the Gemini API key is stored in the
+  operating system keyring only, service `folio`, key name
+  `ai:gemini_api_key`. It is never put in the database, a file or the logs.
+  The key name itself is not a secret. The Settings screen never loads a saved
+  key into a widget; the key field is always empty and uses password echo.
+  Saving writes the key to the keyring; a saved key is never shown again.
+- Settings (`app/services/ai_settings_service.py`, `app/ui/screens/settings.py`):
+  supervisor-only permission `manage_ai_settings` (Operator No, Supervisor
+  Yes, System No). Reading the provider name, model names and the
+  "key is saved" flag uses `read_settings`. The Settings screen shows the
+  provider choice (`none`, `gemini`, `ollama`), the Gemini model, the Gemini
+  key field, the Ollama model, Save and **Test Connection**. Operators see the
+  fields disabled.
+- Privacy: both privacy switches stay unchanged and are checked before any
+  text leaves the computer. `allow_ai_read_documents` guards Ask for Help and
+  Phase 3 suggestions; `email_assist_allow_ai` guards Email Assist. Ollama
+  respects the same switches for consistency. A switch that is off means no
+  Gemini or Ollama HTTP call.
+- Dependencies: `google-genai` and `httpx` are the optional extras already
+  listed in `pyproject.toml` section 16.3; their pinned versions and transitive
+  packages are in `requirements.lock`.
+
+#### Manual live-test checklist (not run automatically)
+1. Start Folio as a supervisor and open Settings from the Home screen.
+2. Choose Gemini. Type a model name that exists in your Google AI account.
+   Paste a real API key and click Save AI settings.
+3. Check that the key field is empty after saving and the label says a key is
+   saved. Close and reopen Settings: the key is still not shown.
+4. Click Test Connection. With internet and a good key, you see
+   "Connection works." With a wrong key, you see the bad-key message.
+5. Turn off "Allow AI to read documents" and ask a question in Ask for Help.
+   You see the permission message, and no request goes to Gemini.
+6. Turn the switch on and ask a question about an archived document. You see
+   an answer with clickable sources. Try an unanswerable question; you see the
+   insufficient-evidence message.
+7. Disconnect the internet and click Test Connection. You see the
+   no-internet message. Use a key or project over its quota to check the
+   quota message. Use a model that takes too long to check the timeout
+   message.
+8. Install Ollama, pull a model, set `ai_provider` to Ollama and type the
+   model name in Settings. Save and click Test Connection: you see
+   "Connection works."
+9. Stop Ollama and click Test Connection: you see "Ollama is not running."
+   Start Ollama with a different model name in Settings: you see "Ollama does
+   not have that model."
+10. Check the log files and the database: no API key appears in either.
