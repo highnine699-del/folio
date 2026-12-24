@@ -26,6 +26,21 @@ It is built with Python and PySide6. It has no server. All data stays on one com
 
 ## Install
 
+### Windows one-click setup
+
+On Windows 10 or 11, download `install_windows.bat` from this repo and run it. It uses `winget` to install Git, Python 3.12 and Tesseract OCR, clones the repo to `%LOCALAPPDATA%\Folio\app`, creates `.venv`, installs the pinned packages from `requirements.lock`, and adds Desktop and Start menu shortcuts.
+
+From a Command Prompt you can also run:
+
+```bat
+curl -L -o install_windows.bat https://raw.githubusercontent.com/highnine699-del/folio/main/install_windows.bat
+install_windows.bat
+```
+
+The script is safe to run again to update Folio. Your documents and database stay in the Folio data folder.
+
+### Manual install (any system)
+
 ```bash
 python -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
