@@ -45,6 +45,7 @@ SUBFOLDERS = (
     "logs",
     "db",
     "settings",
+    "recycle",
 )
 
 
@@ -97,6 +98,10 @@ class AppConfig:
     @property
     def settings_dir(self) -> Path:
         return self.data_root / "settings"
+
+    @property
+    def recycle_dir(self) -> Path:
+        return self.data_root / "recycle"
 
     @property
     def db_dir(self) -> Path:

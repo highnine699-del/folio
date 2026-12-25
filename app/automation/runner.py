@@ -365,6 +365,37 @@ class AutomationRunner:
             lock.release()
 
 
+def recover_interrupted_runs(session_factory: sessionmaker[Session]) -> int:
+    """Close runs left 'running' when Folio closed in the middle of a run.
+
+    Called once at startup. The run is marked failed with a plain message so
+    the run history shows what happened. Later runs are not blocked.
+    """
+    finished = utcnow()
+    count = 0
+    with session_factory.begin() as session:
+        rows = (
+            session.query(AutomationRun)
+            .filter(AutomationRun.status == "running")
+            .all()
+        )
+        for row in rows:
+            try:
+                entry = json.loads(row.log) if row.log else {}
+            except (TypeError, ValueError):
+                entry = {}
+            if not isinstance(entry, dict):
+                entry = {}
+            message = strings.t("automation_run_interrupted")
+            entry["message"] = message
+            entry["error"] = message
+            row.status = "failed"
+            row.finished_at = finished
+            row.log = json.dumps(entry, default=str)
+            count += 1
+    return count
+
+
 # Common alias names used by callers.
 AutomationEngine = AutomationRunner
 WorkflowRunner = AutomationRunner

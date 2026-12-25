@@ -62,6 +62,10 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     "manage_users": _row(False, True, False),
     "read_audit_log": _row(False, True, False),
     "run_retention": _row(False, True, False),
+    # Phase 10: messy-folder reorganiser (part of splitting and reorganising).
+    "reorganise_folder": _row(True, True, False),
+    # Sign-out for a signed-in user (phase 11 harden).
+    "sign_out": _row(True, True, False),
     # Phase 0 additions. The matrix in 16.6 does not name these; see
     # docs/ASSUMPTIONS.md.
     "view_jobs": _row(True, True, True),

@@ -21,12 +21,15 @@ from app.ui.strings import t
 class SignInScreen(QWidget):
     signed_in = Signal(object)
 
-    def __init__(self, users: Any = None, parent: QWidget | None = None):
+    def __init__(
+        self, users: Any = None, parent: QWidget | None = None, *, locked: bool = False
+    ):
         super().__init__(parent)
         self.setObjectName("signInScreen")
         self.setWindowTitle(t("signin_window_title"))
         self.resize(560, 360)
         self.users = users
+        self.locked = locked
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 28)
@@ -37,7 +40,7 @@ class SignInScreen(QWidget):
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
-        hint = QLabel(t("signin_hint"))
+        hint = QLabel(t("signin_locked_hint" if locked else "signin_hint"))
         hint.setObjectName("mutedText")
         hint.setWordWrap(True)
         layout.addWidget(hint)

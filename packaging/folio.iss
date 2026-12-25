@@ -2,11 +2,19 @@
 ; Compile with Inno Setup 6:
 ;   ISCC.exe packaging\folio.iss
 ; It expects the PyInstaller onedir output in dist\Folio (see packaging\README.md).
-; This installer does NOT bundle Ghostscript, Tesseract, or any paid component.
-; It checks for Tesseract after install and offers the download page if missing.
+; This installer does NOT bundle Ghostscript or any paid component.
+; Tesseract is bundled only when packaging\vendor\tesseract-setup.exe is present
+; (see packaging\README.md). Otherwise the installer checks for Tesseract and
+; offers the download page if it is missing.
+; The version comes from app/__init__.py through build.ps1 (/DMyAppVersion=...).
 
 #define MyAppName "Folio"
-#define MyAppVersion "0.0.1"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+#ifndef MySignTool
+  #define MySignTool ""
+#endif
 #define MyAppPublisher "Folio"
 #define MyAppExeName "Folio.exe"
 #define TesseractUrl "https://github.com/UB-Mannheim/tesseract/wiki"
@@ -28,6 +36,9 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
+#if MySignTool != ""
+SignTool={#MySignTool}
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -35,6 +46,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 ; PyInstaller onedir bundle. No Ghostscript and no paid components.
 Source: "..\dist\Folio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Optional bundled Tesseract installer (silent install below).
+Source: "vendor\tesseract-setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -66,11 +79,19 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
+  BundledInstaller: String;
 begin
   if CurStep = ssPostInstall then
   begin
     if not TesseractFound() then
     begin
+      BundledInstaller := ExpandConstant('{tmp}\tesseract-setup.exe');
+      if FileExists(BundledInstaller) then
+      begin
+        Exec(BundledInstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '',
+          SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      end
+      else
       if MsgBox(
         'Folio needs Tesseract OCR to read scanned pages.' + #13#10 + #13#10 +
         'Tesseract was not found on this computer.' + #13#10 +

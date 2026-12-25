@@ -838,3 +838,90 @@ build:
   Menu shortcut and a Tesseract check. Tesseract, Ghostscript and paid
   components are not bundled. Linux-only tests simulate the frozen paths;
   Windows execution is listed as untested in `packaging/README.md`.
+
+## Phase 10 — Splitting and reorganising
+
+### D-046 Splitting and the reorganiser
+- `app/services/split_service.py`: `propose_split` returns source page ranges
+  from rule signals (blank page, short separator sheet, aspect-ratio layout
+  change). `apply_split` runs one transaction: the provisional document stays
+  the first resulting document, new documents are created for the other
+  ranges, `document_source_ranges` is rewritten, pages are re-pointed and
+  renumbered, page-level `document_files` rows are re-pointed, whole-document
+  file rows are cleared (rebuilt on archive), `job_documents` links every job
+  to every resulting document, and a `split` provenance row is written for
+  each resulting document. Rule suggestions are recomputed per document.
+  Ranges must cover the pages exactly once. Approved, archived, rejected and
+  removed documents are refused. The source file and its hash are untouched.
+- `app/services/reorganise_service.py`: `preview_folder` reads the chosen
+  folder and proposes a target path per supported file from rule suggestions
+  without changing anything. `file_folder` (supervisor only) imports each file
+  through the normal pipeline (one job per file) and archives it; the source
+  folder is never modified. New permission row `reorganise_folder`
+  (operator and supervisor can preview; filing uses `approve_document`).
+- Review Studio has a Split panel (Suggest Split, editable ranges, Apply
+  Split). Scan or Add Papers has Reorganise a Folder with a preview dialog.
+- AI judgement over page text is not used for splitting in this build; the
+  provider interface only validates document-field suggestions. See
+  `ASSUMPTIONS.md`.
+
+## Phase 11 — Hardening, retention, version and packaging
+
+### D-047 Sign-out and idle lock
+- `UserService.sign_out` (action `sign_out`, operator and supervisor) writes
+  an `admin` audit row `sign_out`.
+- `app/ui/idle.py` `IdleLocker` listens to mouse, key, wheel and touch events
+  on the Qt application and restarts a single-shot timer. `lock_after_minutes`
+  comes from `app_settings` (0 = off). When it fires, `app/main.py` stops the
+  watcher, closes the main window and shows the sign-in screen with a plain
+  locked hint. Home has a Sign Out button wired through
+  `MainWindow.sign_out_requested`. The scheduler keeps its loaded automations
+  for the next sign-in, and a new sign-in restarts the watcher and the locker.
+- Settings has sections for text size and high contrast (any signed-in user),
+  automatic lock time, users (add a user, change a PIN) and About (version).
+
+### D-048 Retention and the recycle folder
+- `app/services/retention_service.py` implements the 16.6 `RetentionService`
+  contract under `run_retention` (supervisor only): `preview_removal`,
+  `remove_document_files`, and `list_recycled`.
+- Files are moved to `<data root>/recycle/doc-<id>-<stamp>/` with a
+  `manifest.json`. A stored original or whole-document derivative shared with
+  another live document is kept. On a database failure the moved files are
+  moved back.
+- The document row is kept; identifying fields are cleared, its `pages_fts`
+  rows are deleted, a `removed` provenance row is written, and an `admin`
+  audit row `remove_document_files` names only `document:<id>`. Viewer and
+  Review Studio refuse removed documents with a plain message.
+- The viewer shows Remove Document Files to supervisors only, with a
+  confirmation dialog listing the files and asking for a reason.
+- `recycle` is added to the data folders in `app/config.py`.
+
+### D-049 Crash recovery and startup cleanup
+- `app/automation/runner.py` `recover_interrupted_runs` marks runs left
+  `running` as failed with the plain message `automation_run_interrupted`.
+  It runs once in `build_context`.
+- `app/recovery.py` `cleanup_part_files` removes stale `*.part` temporary
+  files under `originals` and `derivatives` at startup. Stored files are never
+  touched.
+- Unfinished ingest jobs still resume through `resume_unfinished_jobs` at
+  sign-in.
+
+### D-050 One version stamp, license, installer updates and release notes
+- `app/__init__.py` `__version__` is the single version (`1.0.0`).
+  `pyproject.toml` uses `[tool.setuptools.dynamic] version = {attr =
+  "app.__version__"}` and `license = {text = "MIT"}`. `LICENSE` holds the MIT
+  license. `python -m app.main --version` prints `Folio <version>` without
+  importing Qt (UI imports moved inside the GUI entry path, so `selftest` and
+  `rebuild-index` also run without Qt libraries).
+- `packaging/folio.iss` takes the version via `/DMyAppVersion` from
+  `build.ps1` with a matching fallback `#define`, supports optional code
+  signing through `/DMySignTool`, and can bundle
+  `packaging/vendor/tesseract-setup.exe` for a silent Tesseract install.
+- `packaging/build.ps1` reads the version from `app/__init__.py`, runs the
+  self-test, reports Tesseract bundling, and signs the exe and installer when
+  `FOLIO_SIGN_PFX` and `signtool.exe` are present.
+- `docs/RELEASE.md` holds the release checklist, the Windows acceptance
+  checklist, code signing steps, Google OAuth verification steps and the live
+  Gmail test script. Code signing, Google verification and a live Gmail test
+  were not run on the build machine (no certificate, Google project or test
+  account is available there).

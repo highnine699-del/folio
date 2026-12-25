@@ -255,6 +255,14 @@ class SearchService:
                 .order_by(ProvenanceLog.id.desc())
                 .first()
             )
+            removed_row = (
+                session.query(ProvenanceLog.id)
+                .filter(ProvenanceLog.document_id == document_id)
+                .filter(ProvenanceLog.stage == "removed")
+                .first()
+            )
+            if removed_row is not None:
+                raise ValidationError(strings.t("error_document_removed"))
             archive_path = ""
             if archived_row is not None and archived_row.detail_json:
                 try:

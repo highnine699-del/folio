@@ -1,6 +1,6 @@
 # Folio Security Notes
 
-Security as built through Phase 4. Later phases add connectors, encryption and backup.
+Security as built through Phase 11 (hardening), excluding encryption at rest, key recovery and backup/restore (Phase 12).
 
 ## Roles
 
@@ -69,8 +69,12 @@ Security as built through Phase 4. Later phases add connectors, encryption and b
   no screen or service can open a session without a PIN.
 - A good sign-in writes an `admin` audit row `sign_in`; a failed try writes
   `sign_in_failed`. PINs are never logged or stored in plain text.
-- There is no sign-out button yet; closing Folio ends the session. The idle
-  lock from `lock_after_minutes` is still to be built.
+- Home has a Sign Out button. Signing out writes an `admin` audit row
+  `sign_out`, stops the scan folder watcher and returns to the sign-in screen.
+- Idle lock: after `lock_after_minutes` (default 15) with no mouse or key
+  input, Folio stops the watcher, closes the main window and shows the sign-in
+  screen with a plain locked message. A new PIN sign-in is needed. A time of
+  0 turns the lock off.
 
 ## Clean and read (Phase 2)
 
@@ -158,6 +162,37 @@ Security as built through Phase 4. Later phases add connectors, encryption and b
 - Version 1 is for one Windows computer. A database or archive on a shared
   network folder is not supported.
 - Backup and restore are Phase 12 work.
+
+## Retention and deletion (Phase 11 / section 11)
+
+- Only a supervisor can use `RetentionService` (`run_retention`).
+- `preview_removal` shows the archive copy, page images, searchable PDF and
+  the stored original, with sizes. A stored original or whole-document
+  derivative shared with another live document is kept and noted in the plan.
+- `remove_document_files` needs a reason. Files are moved (not copied) to
+  `<data root>/recycle/doc-<id>-<stamp>/`, with a `manifest.json` holding the
+  reason, actor, time and recycled paths. If the database step fails, the
+  files are moved back.
+- The document row is kept so its history survives. Its identifying fields
+  (title, type, department, date, folder) are cleared and its search index
+  rows are removed. A `removed` provenance row records the event and an
+  `admin` audit row `remove_document_files` names only `document:<id>`, so the
+  audit entry does not identify the content. Audit and provenance rows are
+  never edited.
+- Removed documents are refused by the viewer and Review Studio with a plain
+  message.
+
+## Splitting, reorganising and crash recovery (Phase 10/11)
+
+- Splitting edits ranges, pages, page files, job links and provenance in one
+  transaction. The source file and its hash are never touched, and an approved
+  or archived document is never split.
+- Reorganise a Folder reads the chosen folder only. It creates one job per
+  file inside Folio and copies approved files into the archive; the chosen
+  folder is not modified.
+- At startup, runs left `running` by an earlier close are marked failed with a
+  plain message, unfinished jobs resume, and stale `*.part` files are removed.
+  Stored originals and derivatives are never touched by recovery.
 
 ## Later requirements (from the specification)
 

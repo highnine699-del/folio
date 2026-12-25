@@ -13,8 +13,11 @@ from typing import Any
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QPlainTextEdit,
     QPushButton,
@@ -27,6 +30,91 @@ from app.errors import FolioError
 from app.ui.strings import t
 
 
+class RemoveDocumentDialog(QDialog):
+    """Supervisor confirmation: show the removal plan and ask for a reason."""
+
+    def __init__(self, plan: Any, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("removeDocumentDialog")
+        self.setWindowTitle(t("retention_title"))
+        self.resize(640, 460)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        heading = QLabel(t("retention_preview_heading"))
+        heading.setObjectName("subheading")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+
+        self.files_list = QListWidget()
+        self.files_list.setObjectName("retentionFilesList")
+        role_keys = {
+            "archive": "retention_role_archive",
+            "page_render": "retention_role_page_render",
+            "page_enhanced": "retention_role_page_enhanced",
+            "searchable_pdf": "retention_role_searchable_pdf",
+            "original": "retention_role_original",
+        }
+        files = tuple(getattr(plan, "files", ()) or ())
+        if not files:
+            self.files_list.addItem(t("retention_plan_empty"))
+        for item in files:
+            role = t(role_keys.get(item.role, "retention_role_other"))
+            size_kb = max(1, round(item.size_bytes / 1024)) if item.size_bytes else 0
+            self.files_list.addItem(
+                t("retention_plan_line", role=role, path=item.path, size=size_kb)
+            )
+        layout.addWidget(self.files_list, 1)
+
+        warning = QLabel(t("retention_warning"))
+        warning.setObjectName("mutedText")
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        kept = tuple(getattr(plan, "shared_files_kept", ()) or ())
+        if kept:
+            note = QLabel(t("retention_shared_note"))
+            note.setObjectName("mutedText")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+
+        self.error_label = QLabel("")
+        self.error_label.setObjectName("errorText")
+        self.error_label.setWordWrap(True)
+        self.error_label.setVisible(False)
+        layout.addWidget(self.error_label)
+
+        self.reason_label = QLabel(t("retention_reason_label"))
+        layout.addWidget(self.reason_label)
+        self.reason_input = QLineEdit()
+        self.reason_input.setObjectName("retentionReasonInput")
+        self.reason_input.setAccessibleName(t("retention_reason_label"))
+        layout.addWidget(self.reason_input)
+
+        buttons = QDialogButtonBox()
+        self.confirm_button = buttons.addButton(
+            t("retention_confirm"), QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        self.confirm_button.setObjectName("retentionConfirmButton")
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            t("retention_cancel")
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def reason(self) -> str:
+        return self.reason_input.text().strip()
+
+    def accept(self) -> None:
+        if not self.reason():
+            self.error_label.setText(t("error_retention_reason"))
+            self.error_label.setVisible(True)
+            self.reason_input.setFocus()
+            return
+        super().accept()
+
+
 class DocumentViewerScreen(QWidget):
     back_requested = Signal()
 
@@ -37,10 +125,13 @@ class DocumentViewerScreen(QWidget):
         document_id: int | None = None,
         page_no: int = 1,
         parent: QWidget | None = None,
+        *,
+        retention: Any = None,
     ):
         super().__init__(parent)
         self.setObjectName("viewerScreen")
         self.search = search
+        self._retention = retention
         self.actor = actor
         self.document_id = document_id
         self.view: Any = None
@@ -70,6 +161,12 @@ class DocumentViewerScreen(QWidget):
         self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
         layout.addWidget(self.error_label)
+
+        self.message_label = QLabel("")
+        self.message_label.setObjectName("messageText")
+        self.message_label.setWordWrap(True)
+        self.message_label.setVisible(False)
+        layout.addWidget(self.message_label)
 
         self.meta_label = QLabel("")
         self.meta_label.setObjectName("mutedText")
@@ -114,10 +211,18 @@ class DocumentViewerScreen(QWidget):
         self.open_folder_button = QPushButton(t("viewer_open_folder"))
         self.open_folder_button.setObjectName("viewerOpenFolderButton")
         self.open_folder_button.clicked.connect(self.open_folder)
+        self.remove_button = QPushButton(t("retention_button"))
+        self.remove_button.setObjectName("viewerRemoveButton")
+        self.remove_button.setVisible(
+            self._retention is not None
+            and getattr(self.actor, "role", "") == "supervisor"
+        )
+        self.remove_button.clicked.connect(self.remove_document)
         self.back_button = QPushButton(t("viewer_back"))
         self.back_button.setObjectName("backButton")
         self.back_button.clicked.connect(self.back_requested.emit)
         actions.addWidget(self.open_folder_button)
+        actions.addWidget(self.remove_button)
         actions.addStretch(1)
         actions.addWidget(self.back_button)
         layout.addLayout(actions)
@@ -223,3 +328,38 @@ class DocumentViewerScreen(QWidget):
         folder = Path(self.view.folder_full_path)
         target = folder if folder.is_dir() else folder.parent
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def remove_document(self) -> None:
+        if self._retention is None or self.document_id is None:
+            return
+        try:
+            plan = self._retention.preview_removal(self.actor, self.document_id)
+        except FolioError as exc:
+            self._show_error(exc.message)
+            return
+        if plan.already_removed:
+            self.message_label.setText(t("retention_already_removed"))
+            self.message_label.setVisible(True)
+            self.remove_button.setEnabled(False)
+            return
+        if not plan.files:
+            self.message_label.setText(t("retention_plan_empty"))
+            self.message_label.setVisible(True)
+            return
+        dialog = RemoveDocumentDialog(plan, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self._retention.remove_document_files(
+                self.actor, self.document_id, dialog.reason()
+            )
+        except FolioError as exc:
+            self._show_error(exc.message)
+            return
+        self.error_label.setVisible(False)
+        self.message_label.setText(t("retention_done"))
+        self.message_label.setVisible(True)
+        self.remove_button.setEnabled(False)
+        self.open_folder_button.setEnabled(False)
+        self.previous_button.setEnabled(False)
+        self.next_button.setEnabled(False)

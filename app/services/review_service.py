@@ -99,6 +99,14 @@ class ReviewService:
                 raise NotFoundError(strings.t("error_not_found"))
             if document.status not in VISIBLE_STATUSES:
                 raise ValidationError(strings.t("error_review_not_ready"))
+            removed = (
+                session.query(ProvenanceLog.id)
+                .filter(ProvenanceLog.document_id == document_id)
+                .filter(ProvenanceLog.stage == "removed")
+                .first()
+            )
+            if removed is not None:
+                raise ValidationError(strings.t("error_document_removed"))
             status = document.status
             if status == "SUGGESTED":
                 document.status = "AWAITING_REVIEW"

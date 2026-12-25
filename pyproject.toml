@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "folio"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Folio: scan, clean, archive and automate office paperwork."
+license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.8,<7",
@@ -46,6 +47,9 @@ ollama = ["httpx>=0.27,<1"]
 
 [project.scripts]
 folio = "app.main:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "app.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["app*"]

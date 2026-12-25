@@ -4,7 +4,7 @@ Folio is a desktop app for small offices. It brings paper and email attachments 
 
 It is built with Python and PySide6. It has no server. All data stays on one computer.
 
-> Status: Phases 0 to 8 of the master specification are built. Phases 9 to 12 (assistant, splitting and reorganise, packaging, security gate) are not built yet. Folio is for demos and test data only until the security gate is met.
+> Status: Phases 0 to 10 of the master specification are built. Phase 11 work (packaging scripts, crash recovery, sign-out lock, version stamp, retention, docs) is in progress; the Windows installer has not been run on a real Windows PC yet (see `docs/RELEASE.md`). Encryption at rest, key recovery and tested backup and restore (Phase 12) are not built. Folio is for demos and test data only until the security gate is met.
 
 ## What works today
 
@@ -16,6 +16,10 @@ It is built with Python and PySide6. It has no server. All data stays on one com
 - **Letters and Forms (Phase 5).** Register Word templates, detect placeholders, fill the form and make Word and PDF letters.
 - **Connections (Phase 6).** Connect Google with the installed-app OAuth flow. Tokens go in the operating system keyring. Gmail intake uses `gmail.readonly` only. Attachments are saved to the incoming folder and enter the pipeline once per message.
 - **Automations (Phase 7).** A pydantic workflow schema, an action registry, an execution lock, event keys, an APScheduler schedule, one missed-run catch-up, run history, an on/off switch, a small wizard and a templates tab.
+- **Sign-out and idle lock.** A Sign Out button on Home, and Folio locks to the sign-in screen after `lock_after_minutes` with no use (0 turns it off).
+- **Retention (supervisor).** Remove Document Files in the viewer moves the archive copy, derivatives and stored original (when no other document uses it) to the recycle folder, clears the identifying fields and keeps the history with an audit row that names only the document id.
+- **Splitting and reorganising (Phase 10).** Review Studio proposes page ranges for a pile of pages (blank separator pages, separator sheets, layout changes) and applies the split in one transaction. Reorganise a Folder previews where each file will be filed, imports one job per file, archives the files and never changes the chosen folder.
+- **Crash recovery.** Unfinished jobs resume at sign-in; interrupted automation runs are marked stopped; stale `.part` files are removed at startup.
 
 ## Requirements
 
@@ -57,10 +61,22 @@ python -m app.main
 
 On first run, Folio creates its data folders under the user data folder (or `FOLIO_DATA_DIR` if set) and shows the setup wizard. Data folders: `originals`, `derivatives`, `archive`, `incoming`, `templates`, `letters`, `logs`, `db`.
 
+Show the version:
+
+```bash
+python -m app.main --version
+```
+
 Rebuild the search index:
 
 ```bash
 python -m app.main rebuild-index --user "Supervisor Name"
+```
+
+Run the self-test on Windows (or any machine):
+
+```bash
+python -m app.main selftest
 ```
 
 ## Test
@@ -109,7 +125,9 @@ All user-facing text lives in `app/strings.py`. Services never import UI code.
 - [Decisions](docs/DECISIONS.md)
 - [Assumptions](docs/ASSUMPTIONS.md)
 - [Security](docs/SECURITY.md)
+- [Release notes and checklist](docs/RELEASE.md)
+- [Windows packaging](packaging/README.md)
 
 ## License
 
-No license file is present in this repository yet. Add one before publishing or distributing the app.
+MIT. See [LICENSE](LICENSE).

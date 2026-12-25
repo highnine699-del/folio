@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
 
 from app.ui.screens.assistant import AssistantScreen
@@ -26,6 +27,8 @@ PLACEHOLDER_TITLES: dict[str, str] = {}
 
 
 class MainWindow(QMainWindow):
+    sign_out_requested = Signal()
+
     def __init__(
         self,
         parent: QWidget | None = None,
@@ -45,12 +48,19 @@ class MainWindow(QMainWindow):
         assistant: Any = None,
         ai_settings: Any = None,
         settings: Any = None,
+        retention: Any = None,
+        split: Any = None,
+        reorganise: Any = None,
+        users: Any = None,
+        theme: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
         self.resize(1024, 720)
+        self._ingest_service = ingest
         self._reading_service = reading
         self._review_service = review
+        self._split_service = split
         self._search_service = search
         self._letters_service = letters
         self._connectors_service = connectors
@@ -58,6 +68,10 @@ class MainWindow(QMainWindow):
         self._email_assist_service = email_assist or connectors
         self._assistant_service = assistant
         self._ai_settings_service = ai_settings
+        self._settings_service = settings
+        self._retention_service = retention
+        self._users_service = users
+        self._theme = theme
         self._actor = actor
         self._reading_screen: ReadingScreen | None = None
         self._review_screen: ReviewScreen | None = None
@@ -69,6 +83,7 @@ class MainWindow(QMainWindow):
         self.home = HomeScreen()
         self.stack.addWidget(self.home)
         self.home.navigate.connect(self.open_section)
+        self.home.sign_out.connect(self.sign_out_requested.emit)
 
         self.scan = ScanScreen(
             ingest=ingest,
@@ -77,6 +92,7 @@ class MainWindow(QMainWindow):
             scan_folder=scan_folder,
             watching=watching,
             settings=settings,
+            reorganise=reorganise,
         )
         self.scan.back_requested.connect(self.go_home)
         self.scan.open_reading.connect(self.open_reading)
@@ -116,7 +132,13 @@ class MainWindow(QMainWindow):
             self.automations.back_requested.connect(self.go_home)
         self.stack.addWidget(self.automations)
 
-        self.settings = SettingsScreen(ai_settings=ai_settings, actor=actor)
+        self.settings = SettingsScreen(
+            ai_settings=ai_settings,
+            actor=actor,
+            settings=settings,
+            theme=theme,
+            users=users,
+        )
         self.settings.back_requested.connect(self.go_home)
         self.stack.addWidget(self.settings)
 
@@ -190,7 +212,12 @@ class MainWindow(QMainWindow):
         if self._review_screen is not None:
             self.stack.removeWidget(self._review_screen)
             self._review_screen.deleteLater()
-        screen = ReviewScreen(self._review_service, self._actor, document_id)
+        screen = ReviewScreen(
+            self._review_service,
+            self._actor,
+            document_id,
+            split=self._split_service,
+        )
         screen.back_requested.connect(lambda: self.open_section("scan"))
         self._review_screen = screen
         self.stack.addWidget(screen)
@@ -204,7 +231,11 @@ class MainWindow(QMainWindow):
             self.stack.removeWidget(self._viewer_screen)
             self._viewer_screen.deleteLater()
         screen = DocumentViewerScreen(
-            self._search_service, self._actor, document_id, page_no
+            self._search_service,
+            self._actor,
+            document_id,
+            page_no,
+            retention=self._retention_service,
         )
         screen.back_requested.connect(lambda: self.open_section("find"))
         self._viewer_screen = screen
@@ -213,8 +244,25 @@ class MainWindow(QMainWindow):
         screen.back_button.setFocus()
 
     def go_home(self) -> None:
+        self._refresh_recent()
         self.stack.setCurrentWidget(self.home)
         self.home.buttons["scan"].setFocus()
+
+    def _refresh_recent(self) -> None:
+        """Show a few short lines of recent job activity on the home screen."""
+        if self._ingest_service is None or self._actor is None:
+            return
+        try:
+            jobs = self._ingest_service.list_jobs(self._actor, limit=3)
+        except Exception:  # noqa: BLE001 - the home screen must still open
+            return
+        lines: list[str] = []
+        for job in jobs:
+            name = str(getattr(job, "source_ref", "") or "")
+            name = name.replace("\\", "/").rsplit("/", 1)[-1]
+            status = t(f"job_status_{getattr(job, 'status', '')}")
+            lines.append(t("home_recent_item", name=name, status=status))
+        self.home.set_recent(lines)
 
     def current_screen(self) -> QWidget:
         return self.stack.currentWidget()

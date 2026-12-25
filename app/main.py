@@ -6,12 +6,16 @@ import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from app.automation.runner import AutomationRunner
+from app import __version__, strings
+from app.automation.runner import AutomationRunner, recover_interrupted_runs
 from app.automation.scheduler import AutomationScheduler
 from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
+from app.errors import FolioError
 from app.logging_setup import setup_logging
+from app.recovery import cleanup_part_files
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.ai_settings_service import AiSettingsService
 from app.services.archive_service import ArchiveService
@@ -23,15 +27,20 @@ from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
 from app.services.letter_service import LetterService
 from app.services.reading_service import ReadingService
+from app.services.reorganise_service import ReorganiseService
+from app.services.retention_service import RetentionService
 from app.services.review_service import ReviewService
 from app.services.search_service import SearchService
 from app.services.settings_service import SettingsService
+from app.services.split_service import SplitService
 from app.services.user_service import UserService
-from app.ui.main_window import MainWindow
-from app.ui.screens.first_run import FirstRunWizard
-from app.ui.screens.signin import SignInScreen
-from app.ui.theme import ThemeManager
 from app.workers.runner import JobRunner
+
+if TYPE_CHECKING:  # pragma: no cover - type hints only, no Qt import at module load
+    from app.ui.idle import IdleLocker
+    from app.ui.main_window import MainWindow
+    from app.ui.screens.signin import SignInScreen
+    from app.ui.theme import ThemeManager
 from app.workers.tasks import BackgroundTasks
 from app.workers.watcher import IncomingWatcher
 
@@ -48,6 +57,9 @@ class AppContext:
     reading: ReadingService
     archive: ArchiveService
     review: ReviewService
+    retention: RetentionService
+    split: SplitService
+    reorganise: ReorganiseService
     search: SearchService
     letters: LetterService
     connectors: ConnectorService
@@ -78,6 +90,15 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     setup_logging(config)
     db = open_database(config.db_path, migrate=True)
     factory = db.session_factory
+    try:
+        recover_interrupted_runs(factory)
+    except Exception as exc:  # noqa: BLE001 - recovery must never block startup
+        logging.getLogger("folio.main").debug("Recovery skipped: %s", type(exc).__name__)
+    removed_parts = cleanup_part_files(config)
+    if removed_parts:
+        logging.getLogger("folio.main").info(
+            "Removed %s unfinished temporary files", removed_parts
+        )
     audit = AuditService(factory)
     settings = SettingsService(factory)
     users = UserService(factory, settings, audit)
@@ -86,6 +107,9 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     reading = ReadingService(factory, config, settings, audit)
     archive = ArchiveService(factory, config, settings)
     review = ReviewService(factory, config, settings, audit, archive)
+    retention = RetentionService(factory, config, settings, audit)
+    split = SplitService(factory, config, settings, audit)
+    reorganise = ReorganiseService(config, settings, ingest, archive, audit)
     search = SearchService(factory, config, settings, audit)
     letters = LetterService(factory, config, audit)
     connectors = ConnectorService(factory, config, settings, audit, ingest=ingest)
@@ -116,6 +140,8 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     )
     runner = JobRunner(jobs)
     tasks = BackgroundTasks()
+    from app.ui.theme import ThemeManager
+
     theme = ThemeManager(settings, SYSTEM_ACTOR)
     context = AppContext(
         config=config,
@@ -128,6 +154,9 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         reading=reading,
         archive=archive,
         review=review,
+        retention=retention,
+        split=split,
+        reorganise=reorganise,
         search=search,
         letters=letters,
         connectors=connectors,
@@ -153,12 +182,29 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     return context
 
 
-def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
+def _lock_minutes(context: AppContext, actor) -> int:
+    try:
+        return int(context.settings.get_int(actor, "lock_after_minutes"))
+    except (FolioError, ValueError, TypeError):
+        return 15
+
+
+def _open_main_window(
+    context: AppContext, actor, windows: list, idle: IdleLocker | None = None
+) -> MainWindow:
     """Open the main window for the signed-in actor and start the folder watcher."""
+    from app.ui.main_window import MainWindow
+
     incoming_value = context.settings.get(actor, "incoming_folder")
     incoming = Path(incoming_value) if incoming_value else context.config.incoming_dir
     incoming.mkdir(parents=True, exist_ok=True)
     context.ingest.resume_unfinished_jobs(SYSTEM_ACTOR)
+    if context.watcher is not None:
+        try:
+            context.watcher.stop()
+        except Exception as exc:  # noqa: BLE001 - a new session must still open
+            logging.getLogger("folio.main").debug("Watcher stop failed: %s", type(exc).__name__)
+        context.watcher = None
     watcher = IncomingWatcher(incoming, context.ingest, dispatcher=context.scheduler)
     watcher.start()
     context.watcher = watcher
@@ -170,6 +216,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         watching=watcher.running,
         reading=context.reading,
         review=context.review,
+        split=context.split,
         search=context.search,
         letters=context.letters,
         connectors=context.connectors,
@@ -178,20 +225,70 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         assistant=context.assistant,
         ai_settings=context.ai_settings,
         settings=context.settings,
+        retention=context.retention,
+        reorganise=context.reorganise,
+        users=context.users,
+        theme=context.theme,
+    )
+    main_window.sign_out_requested.connect(
+        lambda: _leave_session(
+            context, actor, windows, main_window, idle, locked=False
+        )
     )
     windows.append(main_window)
     main_window.show()
     context.scheduler.start()
+    main_window._refresh_recent()
+    if idle is not None:
+        idle.start(_lock_minutes(context, actor))
     return main_window
 
 
-def _show_sign_in(context: AppContext, windows: list) -> SignInScreen:
+def _leave_session(
+    context: AppContext,
+    actor,
+    windows: list,
+    main_window: MainWindow,
+    idle: IdleLocker | None,
+    *,
+    locked: bool,
+) -> None:
+    """Close the main window, stop the watcher and show the sign-in screen."""
+    if idle is not None:
+        idle.stop()
+    if not locked and actor is not None:
+        try:
+            context.users.sign_out(actor)
+        except FolioError:
+            pass
+    if context.watcher is not None:
+        try:
+            context.watcher.stop()
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("folio.main").debug("Watcher stop failed: %s", type(exc).__name__)
+        context.watcher = None
+    signin = _show_sign_in(context, windows, idle, locked=locked)
+    signin.show()
+    if main_window in windows:
+        windows.remove(main_window)
+    main_window.close()
+
+
+def _show_sign_in(
+    context: AppContext,
+    windows: list,
+    idle: IdleLocker | None = None,
+    *,
+    locked: bool = False,
+) -> SignInScreen:
     """Show the sign-in screen. A good sign-in opens the main window."""
-    signin = SignInScreen(context.users)
+    from app.ui.screens.signin import SignInScreen
+
+    signin = SignInScreen(context.users, locked=locked)
     windows.append(signin)
 
     def _on_signed_in(actor) -> None:
-        _open_main_window(context, actor, windows)
+        _open_main_window(context, actor, windows, idle)
         if signin in windows:
             windows.remove(signin)
         signin.close()
@@ -200,9 +297,37 @@ def _show_sign_in(context: AppContext, windows: list) -> SignInScreen:
     return signin
 
 
+def install_excepthook() -> None:
+    """Log unexpected errors and show one plain message instead of a crash."""
+
+    def _hook(exc_type, exc, tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc, tb)
+            return
+        logging.getLogger("folio.main").error(
+            "Unhandled error: %s", exc_type.__name__, exc_info=(exc_type, exc, tb)
+        )
+        try:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+
+            if QApplication.instance() is not None:
+                QMessageBox.warning(
+                    None, strings.t("error_title"), strings.t("error_unexpected")
+                )
+        except Exception as box_exc:  # noqa: BLE001 - never loop on a broken box
+            logging.getLogger("folio.main").debug(
+                "Could not show the error box: %s", type(box_exc).__name__
+            )
+
+    sys.excepthook = _hook
+
+
 def main(argv: list[str] | None = None) -> int:
     """Start Folio. Shows first-run setup when no user exists yet."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("--version", "-V", "version"):
+        print(f"Folio {__version__}")
+        return 0
     if args and args[0] == "selftest":
         from app.selftest import run_selftest
 
@@ -213,35 +338,73 @@ def main(argv: list[str] | None = None) -> int:
         return run_rebuild_index(args[1:])
     from PySide6.QtWidgets import QApplication
 
+    from app.ui.idle import IdleLocker
+    from app.ui.main_window import MainWindow
+    from app.ui.screens.first_run import FirstRunWizard
+
     app = QApplication(list(sys.argv if argv is None else argv))
     app.setApplicationName("Folio")
     app.setOrganizationName("Folio")
+    install_excepthook()
 
     context = build_context()
     context.theme.apply(app)
 
     windows: list = []
+    idle = IdleLocker()
+
+    def _on_idle() -> None:
+        for widget in tuple(windows):
+            if isinstance(widget, MainWindow):
+                _leave_session(
+                    context,
+                    getattr(widget, "_actor", None),
+                    windows,
+                    widget,
+                    idle,
+                    locked=True,
+                )
+                break
+
+    idle.locked.connect(_on_idle)
     if context.users.needs_setup():
         window = FirstRunWizard(
             context.config, context.users, context.settings, context.theme
         )
 
         def _on_setup_finished() -> None:
-            window.close()
-            signin = _show_sign_in(context, windows)
+            signin = _show_sign_in(context, windows, idle)
             signin.show()
+            window.close()
 
         window.finished.connect(_on_setup_finished)
         windows.append(window)
         window.show()
     else:
-        signin = _show_sign_in(context, windows)
+        signin = _show_sign_in(context, windows, idle)
         signin.show()
 
     try:
         return app.exec()
     finally:
         context.close()
+
+
+def __getattr__(name: str):
+    """Lazy UI names so importing app.main for the CLI never loads Qt."""
+    if name in ("MainWindow", "ThemeManager", "IdleLocker", "SignInScreen", "FirstRunWizard"):
+        if name == "MainWindow":
+            from app.ui.main_window import MainWindow as value
+        elif name == "ThemeManager":
+            from app.ui.theme import ThemeManager as value
+        elif name == "IdleLocker":
+            from app.ui.idle import IdleLocker as value
+        elif name == "SignInScreen":
+            from app.ui.screens.signin import SignInScreen as value
+        else:
+            from app.ui.screens.first_run import FirstRunWizard as value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

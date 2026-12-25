@@ -17,6 +17,7 @@ HOME_SECTIONS: tuple[tuple[str, str], ...] = (
 
 class HomeScreen(QWidget):
     navigate = Signal(str)
+    sign_out = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -50,6 +51,11 @@ class HomeScreen(QWidget):
         self.recent_empty.setObjectName("mutedText")
         self.recent_empty.setWordWrap(True)
         layout.addWidget(self.recent_empty)
+        self.recent_list = QLabel("")
+        self.recent_list.setObjectName("mutedText")
+        self.recent_list.setWordWrap(True)
+        self.recent_list.setVisible(False)
+        layout.addWidget(self.recent_list)
 
         # Small links for connections and automations. These are not one of
         # the four big home buttons.
@@ -66,8 +72,20 @@ class HomeScreen(QWidget):
         self.settings_button.setObjectName("linkButton")
         self.settings_button.clicked.connect(lambda: self.navigate.emit("settings"))
         links.addWidget(self.settings_button)
+        links.addStretch(1)
+        self.sign_out_button = QPushButton(t("home_sign_out"))
+        self.sign_out_button.setObjectName("signOutButton")
+        self.sign_out_button.clicked.connect(self.sign_out.emit)
+        links.addWidget(self.sign_out_button)
         layout.addLayout(links)
         layout.addStretch(1)
 
         if self.buttons:
             self.buttons["scan"].setFocus()
+
+    def set_recent(self, lines: list[str]) -> None:
+        """Show a few short recent-activity lines, or the empty note."""
+        text = "\n".join(line for line in lines if line)
+        self.recent_list.setText(text)
+        self.recent_list.setVisible(bool(text))
+        self.recent_empty.setVisible(not text)

@@ -7,10 +7,16 @@ Steps:
   3. Run the test suite.
   4. Build the frozen app with PyInstaller (dist\Folio\Folio.exe).
   5. Compile the Inno Setup installer if Inno Setup 6 (ISCC.exe) is found.
+  6. Optional code signing when FOLIO_SIGN_PFX and signtool.exe are present.
+
+The version comes from app\__init__.py (__version__) and is passed to the
+installer. Put the official Tesseract installer at
+packaging\vendor\tesseract-setup.exe to bundle it in the installer.
 
 Usage (from the project root):
   powershell -ExecutionPolicy Bypass -File packaging\build.ps1
   powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SkipTests
+  powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SkipInstaller
 #>
 param(
     [switch]$SkipTests,
@@ -24,6 +30,15 @@ $VenvPython = Join-Path $Venv "Scripts\python.exe"
 
 Set-Location $Root
 Write-Host "Project folder: $Root"
+
+# Version stamp: one source, app\__init__.py.
+$InitFile = Join-Path $Root "app\__init__.py"
+$VersionMatch = Select-String -Path $InitFile -Pattern '__version__\s*=\s*"([^"]+)"'
+if (-not $VersionMatch) {
+    throw "Could not read __version__ from $InitFile."
+}
+$Version = $VersionMatch.Matches[0].Groups[1].Value
+Write-Host "Folio version: $Version"
 
 if (-not (Test-Path $VenvPython)) {
     Write-Host "Creating the build virtual environment..."
@@ -57,6 +72,12 @@ if (-not $SkipTests) {
     Write-Host "Tests skipped (-SkipTests)."
 }
 
+Write-Host "Running the self-test..."
+& $VenvPython -m app.main selftest
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "The self-test reported a FAIL item. Fix it before you share the installer."
+}
+
 Write-Host "Building the frozen app with PyInstaller..."
 & $VenvPython -m PyInstaller --noconfirm --clean (Join-Path $Root "packaging\folio.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
@@ -66,6 +87,29 @@ if (-not (Test-Path $Exe)) {
     throw "PyInstaller finished but $Exe was not found."
 }
 Write-Host "Frozen app: $Exe"
+
+function Invoke-FolioSign {
+    param([string]$Target)
+    if (-not $env:FOLIO_SIGN_PFX) { return }
+    $Signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if (-not $Signtool) {
+        Write-Host "FOLIO_SIGN_PFX is set but signtool.exe was not found. Skipping signing."
+        return
+    }
+    $Timestamp = $env:FOLIO_TIMESTAMP_URL
+    if (-not $Timestamp) { $Timestamp = "http://timestamp.digicert.com" }
+    Write-Host "Signing $Target..."
+    $SignArgs = @("sign", "/fd", "sha256", "/f", $env:FOLIO_SIGN_PFX,
+        "/tr", $Timestamp, "/td", "sha256")
+    if ($env:FOLIO_SIGN_PFX_PASSWORD) {
+        $SignArgs += @("/p", $env:FOLIO_SIGN_PFX_PASSWORD)
+    }
+    $SignArgs += $Target
+    & $Signtool.Source @SignArgs
+    if ($LASTEXITCODE -ne 0) { throw "Code signing failed for $Target." }
+}
+
+Invoke-FolioSign -Target $Exe
 
 if (-not $SkipInstaller) {
     $Iscc = $null
@@ -82,17 +126,35 @@ if (-not $SkipInstaller) {
             $Iscc = $Candidate
         }
     }
+    $BundledTesseract = Join-Path $Root "packaging\vendor\tesseract-setup.exe"
+    if (Test-Path $BundledTesseract) {
+        Write-Host "Tesseract installer found: it will be bundled in the installer."
+    } else {
+        Write-Host "No bundled Tesseract installer at packaging\vendor\tesseract-setup.exe."
+        Write-Host "The installer will check for Tesseract and offer the download page."
+    }
     if ($Iscc) {
         Write-Host "Compiling the installer with $Iscc..."
-        & $Iscc (Join-Path $Root "packaging\folio.iss")
+        $IsccArgs = @("/DMyAppVersion=$Version")
+        if ($env:FOLIO_SIGN_TOOL) {
+            $IsccArgs += "/DMySignTool=$($env:FOLIO_SIGN_TOOL)"
+        }
+        $IsccArgs += (Join-Path $Root "packaging\folio.iss")
+        & $Iscc @IsccArgs
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
-        Write-Host "Installer: $(Join-Path $Root 'packaging\output\Folio-Setup.exe')"
+        $Setup = Join-Path $Root "packaging\output\Folio-Setup.exe"
+        if (Test-Path $Setup) {
+            Write-Host "Installer: $Setup"
+            Invoke-FolioSign -Target $Setup
+        } else {
+            Write-Host "Inno Setup finished but $Setup was not found."
+        }
     } else {
         Write-Host "Inno Setup 6 (ISCC.exe) was not found. Install Inno Setup 6, then run:"
-        Write-Host "  ISCC.exe packaging\folio.iss"
+        Write-Host "  ISCC.exe /DMyAppVersion=$Version packaging\folio.iss"
     }
 } else {
     Write-Host "Installer compile skipped (-SkipInstaller)."
 }
 
-Write-Host "Build finished."
+Write-Host "Build finished for Folio $Version."

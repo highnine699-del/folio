@@ -14,6 +14,8 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -31,6 +33,51 @@ from app.ui.strings import t
 logger = logging.getLogger("folio.ui")
 
 
+class ReorganiseDialog(QDialog):
+    """Show the proposed filing tree for a folder before importing it."""
+
+    def __init__(self, plan: Any, *, can_file: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("reorganiseDialog")
+        self.setWindowTitle(t("reorganise_title"))
+        self.resize(760, 520)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        hint = QLabel(t("reorganise_hint"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        heading = QLabel(t("reorganise_preview_heading"))
+        heading.setObjectName("subheading")
+        layout.addWidget(heading)
+        self.items_list = QListWidget()
+        self.items_list.setObjectName("reorganisePreviewList")
+        items = tuple(getattr(plan, "items", ()) or ())
+        if not items:
+            self.items_list.addItem(t("reorganise_empty"))
+        for item in items:
+            target = f"{item.target_folder}/{item.target_file_name}"
+            self.items_list.addItem(t("reorganise_line", name=item.name, target=target))
+        layout.addWidget(self.items_list, 1)
+        self.permission_label = QLabel(t("reorganise_not_supervisor"))
+        self.permission_label.setObjectName("errorText")
+        self.permission_label.setWordWrap(True)
+        self.permission_label.setVisible(not can_file)
+        layout.addWidget(self.permission_label)
+        buttons = QDialogButtonBox()
+        self.file_button = buttons.addButton(
+            t("reorganise_apply"), QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        self.file_button.setObjectName("reorganiseFileButton")
+        self.file_button.setEnabled(can_file and bool(items))
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            t("reorganise_cancel")
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
 class ScanScreen(QWidget):
     back_requested = Signal()
     open_reading = Signal(int)
@@ -45,6 +92,8 @@ class ScanScreen(QWidget):
         watching: bool = False,
         settings: Any = None,
         parent: QWidget | None = None,
+        *,
+        reorganise: Any = None,
     ):
         super().__init__(parent)
         self.setObjectName("scanScreen")
@@ -55,6 +104,7 @@ class ScanScreen(QWidget):
         self.scan_folder = scan_folder
         self.watching = watching
         self.settings = settings
+        self.reorganise = reorganise
         self._results: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._last_message_job_id: int | None = None
         self._jobs: list[Any] = []
@@ -97,6 +147,9 @@ class ScanScreen(QWidget):
         self.add_button.clicked.connect(self.choose_files)
         self.folder_button = QPushButton(t("scan_import_folder"))
         self.folder_button.clicked.connect(self.choose_folder)
+        self.reorganise_button = QPushButton(t("reorganise_button"))
+        self.reorganise_button.setObjectName("scanReorganiseButton")
+        self.reorganise_button.clicked.connect(self.choose_reorganise_folder)
         self.cancel_button = QPushButton(t("scan_cancel_job"))
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_selected)
@@ -114,6 +167,7 @@ class ScanScreen(QWidget):
         for button in (
             self.add_button,
             self.folder_button,
+            self.reorganise_button,
             self.cancel_button,
             self.see_pages_button,
             self.review_button,
@@ -143,6 +197,7 @@ class ScanScreen(QWidget):
 
         self.add_button.setEnabled(self.ready)
         self.folder_button.setEnabled(self.ready)
+        self.reorganise_button.setEnabled(self.ready and self.reorganise is not None)
 
         self.refresh_tesseract_notice()
 
@@ -216,6 +271,45 @@ class ScanScreen(QWidget):
         self.message_label.setText(t("scan_importing"))
         self.tasks(self._import_folder_worker, folder)
 
+    def choose_reorganise_folder(self) -> None:
+        if not self.ready or self.reorganise is None:
+            return
+        folder = QFileDialog.getExistingDirectory(self, t("reorganise_choose_title"))
+        if folder:
+            self.start_reorganise(folder)
+
+    def start_reorganise(self, folder: str) -> bool:
+        """Show the proposed filing and, if accepted, import and file the files."""
+        if not self.ready or self.reorganise is None:
+            return False
+        try:
+            plan = self.reorganise.preview_folder(self.actor, folder)
+        except FolioError as exc:
+            self.message_label.setText(exc.message)
+            return False
+        can_file = getattr(self.actor, "role", "") == "supervisor"
+        dialog = ReorganiseDialog(plan, can_file=can_file, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.message_label.setText(t("scan_importing"))
+        self.tasks(self._reorganise_worker, folder)
+        return True
+
+    def _reorganise_worker(self, folder: str) -> None:
+        try:
+            results = self.reorganise.file_folder(self.actor, folder)
+            filed = sum(1 for item in results if item.archive_path)
+            first_message = next(
+                (item.message for item in results if item.message and not item.archive_path),
+                None,
+            )
+            self._results.put(("reorganise", (filed, first_message)))
+        except FolioError as exc:
+            self._results.put(("error", exc.message))
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Folder reorganise task failed")
+            self._results.put(("error", t("error_job_failed")))
+
     def _import_one(self, path: str) -> None:
         try:
             job = self.ingest.import_file(self.actor, str(path))
@@ -270,6 +364,13 @@ class ScanScreen(QWidget):
                     self._last_message_job_id = payload.id
                 self.refresh_jobs()
             elif kind == "jobs":
+                self.refresh_jobs()
+            elif kind == "reorganise":
+                filed, first_message = payload
+                message = t("reorganise_done", count=filed)
+                if first_message:
+                    message = f"{message} {first_message}"
+                self.message_label.setText(message)
                 self.refresh_jobs()
 
     def refresh_jobs(self) -> list[Any]:

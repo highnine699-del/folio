@@ -175,6 +175,11 @@ class UserService:
         self._audit.record(actor, "admin", "sign_in", user_name)
         return actor
 
+    @authorize("sign_out")
+    def sign_out(self, actor: ActorContext) -> None:
+        """End the signed-in session and write one admin audit row."""
+        self._audit.record(actor, "admin", "sign_out", actor.name)
+
     # -- user management (supervisor only) -------------------------------
     @authorize("manage_users")
     def create_user(self, actor: ActorContext, name: str, role: str, pin: str) -> int:

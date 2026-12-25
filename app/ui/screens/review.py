@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -33,10 +34,13 @@ class ReviewScreen(QWidget):
         actor: Any = None,
         document_id: int | None = None,
         parent: QWidget | None = None,
+        *,
+        split: Any = None,
     ):
         super().__init__(parent)
         self.setObjectName("reviewScreen")
         self.review = review
+        self.split_service = split
         self.actor = actor
         self.document_id = document_id
         self.item: Any = None
@@ -163,6 +167,49 @@ class ReviewScreen(QWidget):
         self.update_button.clicked.connect(self.save_changes)
         layout.addWidget(self.update_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
+        # -- split -------------------------------------------------------
+        split_heading = QLabel(t("split_heading"))
+        split_heading.setObjectName("subheading")
+        layout.addWidget(split_heading)
+        self.split_button = QPushButton(t("split_button"))
+        self.split_button.setObjectName("reviewSplitButton")
+        self.split_button.clicked.connect(self.open_split)
+        layout.addWidget(self.split_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.split_panel = QWidget()
+        split_box = QVBoxLayout(self.split_panel)
+        split_box.setContentsMargins(0, 0, 0, 0)
+        split_box.setSpacing(6)
+        self.split_hint = QLabel(t("split_hint"))
+        self.split_hint.setObjectName("mutedText")
+        self.split_hint.setWordWrap(True)
+        split_box.addWidget(self.split_hint)
+        self.split_info = QLabel("")
+        self.split_info.setObjectName("messageText")
+        self.split_info.setWordWrap(True)
+        split_box.addWidget(self.split_info)
+        split_row = QHBoxLayout()
+        split_row.setSpacing(10)
+        self.split_ranges_input = QLineEdit()
+        self.split_ranges_input.setObjectName("reviewSplitRangesInput")
+        self.split_ranges_input.setAccessibleName(t("split_ranges_input_label"))
+        self.split_ranges_input.setPlaceholderText(t("split_ranges_input_label"))
+        split_row.addWidget(self.split_ranges_input, 1)
+        self.split_suggest_button = QPushButton(t("split_propose"))
+        self.split_suggest_button.setObjectName("reviewSplitSuggestButton")
+        self.split_suggest_button.clicked.connect(self._suggest_split)
+        split_row.addWidget(self.split_suggest_button)
+        self.split_apply_button = QPushButton(t("split_apply"))
+        self.split_apply_button.setObjectName("reviewSplitApplyButton")
+        self.split_apply_button.clicked.connect(self.apply_split)
+        split_row.addWidget(self.split_apply_button)
+        self.split_cancel_button = QPushButton(t("split_cancel"))
+        self.split_cancel_button.setObjectName("reviewSplitCancelButton")
+        self.split_cancel_button.clicked.connect(self.close_split)
+        split_row.addWidget(self.split_cancel_button)
+        split_box.addLayout(split_row)
+        self.split_panel.setVisible(False)
+        layout.addWidget(self.split_panel)
+
         # -- approve or reject -------------------------------------------
         self.supervisor_label = QLabel(t("review_supervisor_only"))
         self.supervisor_label.setObjectName("errorText")
@@ -280,6 +327,11 @@ class ReviewScreen(QWidget):
         is_supervisor = getattr(self.actor, "role", "") == "supervisor"
         self.supervisor_label.setVisible(reviewable and not is_supervisor)
         self.approve_button.setEnabled(reviewable and is_supervisor)
+        self.split_button.setEnabled(reviewable and self.split_service is not None)
+        if not reviewable:
+            self.split_panel.setVisible(False)
+        else:
+            self.split_panel.setVisible(self.split_panel.isVisible() and reviewable)
         if not item.pages:
             self._show_error(t("reading_no_pages"))
             self.previous_button.setEnabled(False)
@@ -385,6 +437,66 @@ class ReviewScreen(QWidget):
             return
         self._clear_error()
         self._load_item(keep_page=True)
+
+    # -- splitting --------------------------------------------------------
+    def _format_ranges(self, ranges: Any) -> str:
+        return ", ".join(f"{item.start_page}-{item.end_page}" for item in ranges)
+
+    def _show_split(self, visible: bool) -> None:
+        self.split_panel.setVisible(visible)
+
+    def open_split(self) -> None:
+        if self.split_service is None or self.document_id is None:
+            return
+        self._clear_error()
+        self.split_info.setText("")
+        self._show_split(True)
+        self._suggest_split()
+
+    def close_split(self) -> None:
+        self._show_split(False)
+
+    def _suggest_split(self) -> None:
+        if self.split_service is None or self.document_id is None:
+            return
+        try:
+            proposal = self.split_service.propose_split(self.actor, self.document_id)
+        except FolioError as exc:
+            self._show_error(exc.message)
+            return
+        self._clear_error()
+        ranges = proposal.ranges
+        if len(ranges) <= 1:
+            self.split_info.setText(t("split_single"))
+        else:
+            self.split_info.setText(
+                t("split_suggested", ranges=self._format_ranges(ranges))
+            )
+        self.split_ranges_input.setText(self._format_ranges(ranges))
+
+    def _parse_split_ranges(self, text: str) -> list[tuple[int, int]]:
+        pairs = re.findall(r"(\d+)\s*[-–]\s*(\d+)", text or "")
+        if not pairs:
+            raise ValueError("no ranges")
+        return [(int(start), int(end)) for start, end in pairs]
+
+    def apply_split(self) -> None:
+        if self.split_service is None or self.document_id is None:
+            return
+        try:
+            ranges = self._parse_split_ranges(self.split_ranges_input.text())
+        except ValueError:
+            self._show_error(t("split_invalid_ranges"))
+            return
+        try:
+            results = self.split_service.apply_split(self.actor, self.document_id, ranges)
+        except FolioError as exc:
+            self._show_error(exc.message)
+            return
+        self._clear_error()
+        self.message_label.setText(t("split_done", count=len(results)))
+        self._show_split(False)
+        self._load_item(keep_page=False)
 
     def _use_original(self) -> None:
         self._select_variant("original")

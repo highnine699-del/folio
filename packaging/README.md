@@ -10,8 +10,13 @@ This folder holds the Phase 11 packaging scripts for Windows:
   installed.
 - `folio.iss`: Inno Setup script. Installs Folio per user (no admin rights),
   adds a Start Menu shortcut, checks for Tesseract, and offers the download
-  page when Tesseract is missing. It does **not** bundle Tesseract, Ghostscript
-  or any paid component.
+  page when Tesseract is missing. When `packaging\vendor\tesseract-setup.exe`
+  is present it is bundled and installed silently. It does **not** bundle
+  Ghostscript or any paid component. The version comes from `build.ps1`
+  (`/DMyAppVersion=...`), read from `app/__init__.py`. Optional code signing
+  uses `/DMySignTool=...`.
+- `vendor/`: put `tesseract-setup.exe` here to bundle Tesseract. Not shipped in
+  the repo.
 
 ## Exact Windows steps
 
@@ -44,6 +49,15 @@ test.
    Options:
    - `-SkipTests` skips `pytest`.
    - `-SkipInstaller` skips the Inno Setup step.
+
+   `build.ps1` also runs `python -m app.main selftest`, prints the version read
+   from `app\__init__.py`, and reports whether the bundled Tesseract installer
+   was found.
+
+   Optional code signing: set `FOLIO_SIGN_PFX` (path to a `.pfx`),
+   `FOLIO_SIGN_PFX_PASSWORD`, `FOLIO_TIMESTAMP_URL` and `FOLIO_SIGN_TOOL`
+   before running the script. See `docs/RELEASE.md`. This path has not been
+   run.
 
 4. Run the self-test from source with the build virtual environment:
 
@@ -114,11 +128,16 @@ bundle, offscreen Qt widgets).
   in the self-test have not been run on Windows.
 - `python -m app.main selftest` has not been run on Windows. Its Linux output
   is the only output seen so far.
-- No code signing: an unsigned installer shows the Windows SmartScreen
-  "unknown publisher" warning. A code-signing certificate costs money and is
-  not part of this free build.
-- Tesseract is not bundled. The installer only checks for it and offers the
+- No code signing has been run: an unsigned installer shows the Windows
+  SmartScreen "unknown publisher" warning. The signing hooks in `build.ps1`
+  and `folio.iss` (`FOLIO_SIGN_PFX`, `FOLIO_SIGN_TOOL`) are untested and need a
+  paid certificate. See `docs/RELEASE.md`.
+- Tesseract bundling is untested: the silent install runs only when
+  `packaging\vendor\tesseract-setup.exe` is present, and that file is not in
+  the repo. Without it the installer checks for Tesseract and offers the
   download page. Ghostscript and paid components are not bundled, so the
   optional `ocrmypdf` PDF/A path is not part of this installer.
+- The Google OAuth verification and the live Gmail test have not been done
+  here. See `docs/RELEASE.md` for the steps.
 - `install_windows.bat` (the git-based setup script) is also untested on a
   real Windows PC.

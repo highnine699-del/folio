@@ -128,8 +128,9 @@ option that fits the specification.
   The user types a name and PIN; the lockout, tries-left and locked messages
   come from `UserService.sign_in`. A good sign-in opens the main window with
   that actor.
-- There is no sign-out button yet. Closing Folio ends the session. The idle
-  lock (`lock_after_minutes`) is still to be built.
+- Sign-out and idle lock were built in the Phase 11 hardening pass: Home has
+  a Sign Out button, and Folio locks to sign-in after `lock_after_minutes`
+  with no use. See D-047.
 
 ### A-016 How import failures are reported
 - A missing file, a folder that does not exist, or an unsupported suffix is
@@ -212,9 +213,11 @@ option that fits the specification.
   stays recorded; nothing is deleted. A cancelled job stays cancelled.
 
 ### A-027 Tesseract location
-- Tesseract is expected in PATH on Windows (16.2). `FOLIO_TESSERACT_CMD` can
-  point to another executable. A missing Tesseract gives the plain message
-  `error_ocr_unavailable` and a failed job; clean work already done is kept.
+- Tesseract lookup order: the `tesseract_path` setting, `FOLIO_TESSERACT_CMD`,
+  PATH, `C:\Program Files\Tesseract-OCR\tesseract.exe`, then
+  `C:\Program Files (x86)\Tesseract-OCR\tesseract.exe`. A missing Tesseract
+  gives the plain message `error_ocr_unavailable` and a failed job; clean work
+  already done is kept.
 
 ### A-028 Done message after reading
 - A finished normal import shows the plain message for the last stage. From
@@ -347,3 +350,22 @@ option that fits the specification.
   incoming folder. A name clash gets a numeric suffix.
 - The automation runner stops a run on the first failed action and records
   the failed action name in the run history. Later runs are not blocked.
+
+## Phase 10 and 11 — splitting, retention, sign-out and hardening
+
+- Splitting signals are deterministic rules: a blank page, a short separator
+  sheet (for example "separator" or "new document"), and a page image aspect
+  ratio change above 15 percent start a new document on the next page. AI
+  judgement over page text is not used in this build because the provider
+  interface only validates document-field suggestions; rules work with
+  `ai_provider = none`.
+- Splitting needs the ranges to cover every page of the document exactly once.
+- Reorganising uses the rule suggestions on the file name and then runs the
+  normal import pipeline (one job per file) before archiving, so OCR and
+  suggestions work as usual. Only a supervisor can file; operators can preview.
+- Retention moves files to `<data root>/recycle/` and clears the document's
+  identifying fields. The document status is left unchanged because the status
+  list in section 16.5 is frozen; a `removed` provenance row marks it.
+- Two actions were added to the permission matrix: `reorganise_folder`
+  (operator, supervisor) and `sign_out` (operator, supervisor).
+- A `lock_after_minutes` value of 0 turns the idle lock off.
