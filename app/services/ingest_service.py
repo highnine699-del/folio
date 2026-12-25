@@ -605,11 +605,17 @@ class IngestService:
             source_id = source.id
 
         language = "eng"
+        tesseract_path = ""
         if self._settings is not None:
             try:
                 language = self._settings.get(SYSTEM_ACTOR, "ocr_language") or "eng"
             except FolioError:
                 language = "eng"
+            try:
+                tesseract_path = self._settings.get(SYSTEM_ACTOR, "tesseract_path") or ""
+            except FolioError:
+                tesseract_path = ""
+        ocr.configure_tesseract(tesseract_path)
 
         selections: list[dict[str, object]] = []
         selected_images: list[Path] = []

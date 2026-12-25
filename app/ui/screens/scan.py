@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app import tesseract as tesseract_lookup
 from app.errors import FolioError
 from app.ui.strings import t
 
@@ -42,6 +43,7 @@ class ScanScreen(QWidget):
         actor: Any = None,
         scan_folder: str | None = None,
         watching: bool = False,
+        settings: Any = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -52,6 +54,7 @@ class ScanScreen(QWidget):
         self.actor = actor
         self.scan_folder = scan_folder
         self.watching = watching
+        self.settings = settings
         self._results: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._last_message_job_id: int | None = None
         self._jobs: list[Any] = []
@@ -82,6 +85,11 @@ class ScanScreen(QWidget):
         self.watch_label.setObjectName("mutedText")
         self.watch_label.setWordWrap(True)
         layout.addWidget(self.watch_label)
+
+        self.tesseract_label = QLabel("")
+        self.tesseract_label.setObjectName("tesseractMissingLabel")
+        self.tesseract_label.setWordWrap(True)
+        layout.addWidget(self.tesseract_label)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(12)
@@ -136,10 +144,19 @@ class ScanScreen(QWidget):
         self.add_button.setEnabled(self.ready)
         self.folder_button.setEnabled(self.ready)
 
+        self.refresh_tesseract_notice()
+
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def refresh_tesseract_notice(self) -> None:
+        """Show the download steps when Tesseract cannot be found."""
+        configured = tesseract_lookup.configured_path(self.settings, self.actor)
+        found = tesseract_lookup.find_tesseract(configured)
+        self.tesseract_label.setText("" if found is not None else t("tesseract_missing_steps"))
+        self.tesseract_label.setVisible(found is None)
 
     # -- drag and drop ---------------------------------------------------
     def dragEnterEvent(self, event) -> None:

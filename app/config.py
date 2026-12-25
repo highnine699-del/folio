@@ -32,6 +32,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "pin_lockout_minutes": "10",
     "archive_root": "",
     "incoming_folder": "",
+    "tesseract_path": "",
 }
 
 SUBFOLDERS = (

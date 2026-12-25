@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from app import strings
+from app import tesseract as tesseract_lookup
 from app.errors import FolioError
 from app.pipeline.render import RENDER_DPI, write_bytes_atomic
 
@@ -21,14 +22,27 @@ logger = logging.getLogger("folio.pipeline")
 
 VARIANTS = ("original", "enhanced")
 
+_configured_tesseract = ""
+
+
+def configure_tesseract(configured_path: str = "") -> None:
+    """Use the tesseract_path setting for the next Tesseract calls."""
+    global _configured_tesseract
+    _configured_tesseract = str(configured_path or "")
+
 
 def _tesseract():
-    """Return the pytesseract module with the configured command."""
+    """Return the pytesseract module with the discovered command."""
     import pytesseract
 
-    override = os.environ.get("FOLIO_TESSERACT_CMD")
-    if override:
-        pytesseract.pytesseract.tesseract_cmd = override
+    found = tesseract_lookup.find_tesseract(_configured_tesseract)
+    if found is not None:
+        pytesseract.pytesseract.tesseract_cmd = str(found)
+    elif _configured_tesseract.strip():
+        # Let pytesseract report the path as not found with the plain message.
+        pytesseract.pytesseract.tesseract_cmd = _configured_tesseract.strip()
+    elif os.environ.get(tesseract_lookup.ENV_VAR):
+        pytesseract.pytesseract.tesseract_cmd = os.environ[tesseract_lookup.ENV_VAR]
     return pytesseract
 
 

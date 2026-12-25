@@ -10,6 +10,8 @@ from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.resources import alembic_ini_path, migrations_dir
+
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
 
@@ -34,9 +36,14 @@ def make_engine(db_path: Path | str) -> Engine:
 
 
 def run_migrations(db_path: Path | str) -> None:
-    """Apply every Alembic migration up to head."""
-    cfg = Config()
-    cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    """Apply every Alembic migration up to head.
+
+    The config and migration files are resolved through app.resources so this
+    works from source and from a PyInstaller bundle (sys._MEIPASS).
+    """
+    ini = alembic_ini_path()
+    cfg = Config(str(ini)) if ini.is_file() else Config()
+    cfg.set_main_option("script_location", str(migrations_dir()))
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{Path(db_path)}")
     command.upgrade(cfg, "head")
 

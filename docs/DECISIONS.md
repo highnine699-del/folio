@@ -806,3 +806,35 @@ build:
   computer. Folio cannot save the Gemini API key. Install or unlock the system
   keyring and try again.", the key field is disabled, and the service refuses
   to store a key before saving anything.
+
+### D-045 Windows readiness: Tesseract lookup, self-test, frozen resources, packaging
+- **Tesseract lookup** (`app/tesseract.py`): look in the `tesseract_path`
+  setting first, then `FOLIO_TESSERACT_CMD` (launcher override), then
+  `tesseract` on PATH, then `C:\Program Files\Tesseract-OCR\tesseract.exe`,
+  then `C:\Program Files (x86)\Tesseract-OCR\tesseract.exe`. `tesseract_path`
+  is a new default setting (`""`) in `app/config.py` and seeded by migration
+  `0011_tesseract_path_setting`. OCR reads the setting
+  from `SettingsService` before each read stage. When Tesseract is not found,
+  the first-run wizard and the Scan screen show plain download steps with the
+  UB Mannheim link.
+- **English language data**: `has_language_data` runs `tesseract --list-langs`
+  and looks for `eng`. The self-test reports it separately.
+- **Self-test** (`python -m app.main selftest` in `app/selftest.py`): checks
+  Python 3.11+, Tesseract and `eng`, OpenCV, PyMuPDF, OS keyring backend,
+  database open and migrate, data folder writability, LibreOffice or Word
+  (optional) and Gmail client config present (optional). Prints PASS, FAIL or
+  OPTIONAL with versions, paths and backend names only. No secret, key, token
+  or config content is printed. Exit code is 0 unless a required check fails.
+  In a windowed bundle on Windows there is no console, so the report goes to
+  `logs/selftest.txt` in the user data folder.
+- **Frozen resources** (`app/resources.py`): `resource_path()` returns
+  `sys._MEIPASS` paths when `sys.frozen` is set, otherwise the project root.
+  `alembic.ini` and `app/db/migrations` are resolved through it. Logs and user
+  data still go to the user data folder (`AppConfig.log_path`), never the
+  bundle. `packaging/folio.spec` adds both as data files.
+- **Packaging** (`packaging/folio.spec`, `packaging/build.ps1`,
+  `packaging/folio.iss`, `packaging/README.md`): PyInstaller onedir windowed
+  build, PowerShell build script, Inno Setup per-user installer with a Start
+  Menu shortcut and a Tesseract check. Tesseract, Ghostscript and paid
+  components are not bundled. Linux-only tests simulate the frozen paths;
+  Windows execution is listed as untested in `packaging/README.md`.

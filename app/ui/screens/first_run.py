@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app import tesseract as tesseract_lookup
 from app.config import AppConfig
 from app.errors import FolioError
 from app.security.permissions import SYSTEM_ACTOR
@@ -65,7 +66,19 @@ class FirstRunWizard(QWidget):
 
         self.stack.addWidget(self._build_step_1())
         self.stack.addWidget(self._build_step_2())
+
+        self.tesseract_label = QLabel("")
+        self.tesseract_label.setObjectName("tesseractMissingLabel")
+        self.tesseract_label.setWordWrap(True)
+        root.addWidget(self.tesseract_label)
+        self._check_tesseract()
         self._show_step(1)
+
+    def _check_tesseract(self) -> None:
+        configured = tesseract_lookup.configured_path(self._settings, SYSTEM_ACTOR)
+        found = tesseract_lookup.find_tesseract(configured)
+        self.tesseract_label.setText("" if found is not None else t("tesseract_missing_steps"))
+        self.tesseract_label.setVisible(found is None)
 
     # -- step 1: language and text size ----------------------------------
     def _build_step_1(self) -> QWidget:

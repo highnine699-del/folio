@@ -1,0 +1,98 @@
+<#
+Build Folio on Windows.
+
+Steps:
+  1. Create a build virtual environment (.venv-build).
+  2. Install the pinned packages from requirements.lock and Folio itself.
+  3. Run the test suite.
+  4. Build the frozen app with PyInstaller (dist\Folio\Folio.exe).
+  5. Compile the Inno Setup installer if Inno Setup 6 (ISCC.exe) is found.
+
+Usage (from the project root):
+  powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+  powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SkipTests
+#>
+param(
+    [switch]$SkipTests,
+    [switch]$SkipInstaller
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+$Venv = Join-Path $Root ".venv-build"
+$VenvPython = Join-Path $Venv "Scripts\python.exe"
+
+Set-Location $Root
+Write-Host "Project folder: $Root"
+
+if (-not (Test-Path $VenvPython)) {
+    Write-Host "Creating the build virtual environment..."
+    $PythonCmd = "python"
+    $PythonArgs = @()
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $PythonCmd = "py"
+        $PythonArgs = @("-3.12")
+    }
+    & $PythonCmd @PythonArgs -m venv $Venv
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not create the virtual environment. Install 64-bit Python 3.12 and try again."
+    }
+}
+
+Write-Host "Installing packages from requirements.lock..."
+& $VenvPython -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
+
+& $VenvPython -m pip install -r (Join-Path $Root "requirements.lock")
+if ($LASTEXITCODE -ne 0) { throw "Installing requirements.lock failed." }
+
+& $VenvPython -m pip install --no-deps -e .
+if ($LASTEXITCODE -ne 0) { throw "Installing Folio failed." }
+
+if (-not $SkipTests) {
+    Write-Host "Running the test suite..."
+    & $VenvPython -m pytest
+    if ($LASTEXITCODE -ne 0) { throw "The test suite failed. The build stops here." }
+} else {
+    Write-Host "Tests skipped (-SkipTests)."
+}
+
+Write-Host "Building the frozen app with PyInstaller..."
+& $VenvPython -m PyInstaller --noconfirm --clean (Join-Path $Root "packaging\folio.spec")
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
+
+$Exe = Join-Path $Root "dist\Folio\Folio.exe"
+if (-not (Test-Path $Exe)) {
+    throw "PyInstaller finished but $Exe was not found."
+}
+Write-Host "Frozen app: $Exe"
+
+if (-not $SkipInstaller) {
+    $Iscc = $null
+    $ProgramFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $Candidates = @()
+    if ($ProgramFilesX86) {
+        $Candidates += (Join-Path $ProgramFilesX86 "Inno Setup 6\ISCC.exe")
+    }
+    if ($env:ProgramFiles) {
+        $Candidates += (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    }
+    foreach ($Candidate in $Candidates) {
+        if ((Test-Path $Candidate) -and (-not $Iscc)) {
+            $Iscc = $Candidate
+        }
+    }
+    if ($Iscc) {
+        Write-Host "Compiling the installer with $Iscc..."
+        & $Iscc (Join-Path $Root "packaging\folio.iss")
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
+        Write-Host "Installer: $(Join-Path $Root 'packaging\output\Folio-Setup.exe')"
+    } else {
+        Write-Host "Inno Setup 6 (ISCC.exe) was not found. Install Inno Setup 6, then run:"
+        Write-Host "  ISCC.exe packaging\folio.iss"
+    }
+} else {
+    Write-Host "Installer compile skipped (-SkipInstaller)."
+}
+
+Write-Host "Build finished."

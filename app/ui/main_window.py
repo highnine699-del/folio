@@ -44,6 +44,7 @@ class MainWindow(QMainWindow):
         email_assist: Any = None,
         assistant: Any = None,
         ai_settings: Any = None,
+        settings: Any = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("app_title"))
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
             actor=actor,
             scan_folder=scan_folder,
             watching=watching,
+            settings=settings,
         )
         self.scan.back_requested.connect(self.go_home)
         self.scan.open_reading.connect(self.open_reading)
@@ -129,6 +131,7 @@ class MainWindow(QMainWindow):
         if key == "scan":
             self.stack.setCurrentWidget(self.scan)
             self.scan.refresh_jobs()
+            self.scan.refresh_tesseract_notice()
             self.scan.add_button.setFocus()
             return
         if key == "find":

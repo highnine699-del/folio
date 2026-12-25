@@ -70,6 +70,21 @@ def keyring_available(keyring_module: Any = None) -> bool:
     )
 
 
+def keyring_backend_name(keyring_module: Any = None) -> str:
+    """Name of the OS keyring backend class, or "" when none is chosen."""
+    module = _module(keyring_module)
+    if module is None:
+        return ""
+    try:
+        get_keyring = getattr(module, "get_keyring", None)
+        backend = get_keyring() if get_keyring is not None else module
+    except Exception:  # noqa: BLE001
+        return ""
+    if backend is None:
+        return ""
+    return str(type(backend).__name__)
+
+
 def get_gemini_api_key(keyring_module: Any = None) -> str:
     """Read the Gemini API key from the keyring. Return "" when none is set."""
     module = _module(keyring_module)

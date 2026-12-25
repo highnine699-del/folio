@@ -177,6 +177,7 @@ def _open_main_window(context: AppContext, actor, windows: list) -> MainWindow:
         email_assist=context.email_assist,
         assistant=context.assistant,
         ai_settings=context.ai_settings,
+        settings=context.settings,
     )
     windows.append(main_window)
     main_window.show()
@@ -202,6 +203,10 @@ def _show_sign_in(context: AppContext, windows: list) -> SignInScreen:
 def main(argv: list[str] | None = None) -> int:
     """Start Folio. Shows first-run setup when no user exists yet."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "selftest":
+        from app.selftest import run_selftest
+
+        return run_selftest(args[1:])
     if args and args[0] in ("rebuild-index", "rebuild_index"):
         from app.cli import run_rebuild_index
 
