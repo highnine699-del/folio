@@ -15,6 +15,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from docx import Document
 from docxtpl import DocxTemplate
 
 from app import strings
@@ -50,6 +51,95 @@ def detect_placeholders(docx_path: Path | str) -> list[str]:
         raise ValidationError(strings.t("error_letter_template_bad")) from exc
     clean = sorted({str(name).strip() for name in names if str(name).strip()})
     return clean
+
+
+_PLACEHOLDER_LIKE = (
+    re.compile(r"\{\{[^{}\n]{0,60}\}\}"),
+    re.compile(r"\{[^{}\n]{1,60}\}"),
+    re.compile(r"\[\[[^\[\]\n]{1,60}\]\]"),
+    re.compile(r"\[[^\[\]\n]{1,60}\]"),
+    re.compile(r"<<[^<>\n]{1,60}>>"),
+    re.compile(r"<[^<>\n]{1,60}>"),
+    re.compile(r"%[^%\n]{1,60}%"),
+)
+
+
+def _table_texts(table: Any) -> list[str]:
+    texts: list[str] = []
+    for row in table.rows:
+        for cell in row.cells:
+            for paragraph in cell.paragraphs:
+                texts.append(paragraph.text)
+            for inner in cell.tables:
+                texts.extend(_table_texts(inner))
+    return texts
+
+
+def _story_texts(story: Any) -> list[str]:
+    texts = [paragraph.text for paragraph in story.paragraphs]
+    for table in story.tables:
+        texts.extend(_table_texts(table))
+    return texts
+
+
+def document_text_lines(docx_path: Path | str) -> list[str]:
+    """Return every plain text line: body, tables, headers and footers."""
+    document = Document(str(docx_path))
+    texts = _story_texts(document)
+    for section in document.sections:
+        for part in (
+            section.header,
+            section.footer,
+            section.first_page_header,
+            section.first_page_footer,
+            section.even_page_header,
+            section.even_page_footer,
+        ):
+            if part is None:
+                continue
+            try:
+                texts.extend(_story_texts(part))
+            except Exception as exc:  # noqa: BLE001 - keep the scan alive
+                logger.debug("Skipped one header or footer: %s", type(exc).__name__)
+    return texts
+
+
+def find_placeholder_candidates(docx_path: Path | str) -> list[str]:
+    """List placeholder-like text in a Word file that Folio did not accept."""
+    try:
+        lines = document_text_lines(docx_path)
+    except Exception:  # noqa: BLE001 - best effort only
+        return []
+    found: list[str] = []
+    for line in lines:
+        raw = str(line or "")
+        matches: list[tuple[int, int, str]] = []
+        for pattern in _PLACEHOLDER_LIKE:
+            for match in pattern.finditer(raw):
+                token = match.group(0).strip()
+                if any(char.isalnum() for char in token):
+                    matches.append((match.start(), match.end(), token))
+        # Keep the longest token when two patterns find overlapping text.
+        matches.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+        last_end = -1
+        for start, end, token in matches:
+            if start < last_end:
+                continue
+            last_end = end
+            if token not in found:
+                found.append(token)
+    return found[:10]
+
+
+def write_sample_template(path: Path | str) -> None:
+    """Write a small Word sample with plain-text {{name}} placeholders."""
+    document = Document()
+    document.add_paragraph("Dear {{name}},")
+    document.add_paragraph(
+        "Your payment of {{amount}} was received on {{date}}."
+    )
+    document.add_paragraph("Yours sincerely,")
+    document.save(str(path))
 
 
 def default_fields(placeholders: list[str]) -> list[dict[str, str]]:

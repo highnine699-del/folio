@@ -67,6 +67,13 @@ class FilterOptions:
 
 
 @dataclass(frozen=True)
+class LibraryCounts:
+    searchable: int
+    waiting_review: int
+    first_waiting_document_id: int | None = None
+
+
+@dataclass(frozen=True)
 class ViewerPage:
     page_no: int
     text: str
@@ -123,6 +130,38 @@ class SearchService:
         return Path(value).expanduser() if value else self._config.archive_dir
 
     # -- public contract --------------------------------------------------
+    @authorize("search_documents")
+    def library_counts(self, actor: ActorContext) -> LibraryCounts:
+        """Count archived searchable documents and documents waiting for review."""
+        with self._session_factory() as session:
+            searchable = session.execute(
+                text(
+                    "SELECT COUNT(DISTINCT p.document_id) FROM pages_fts f "
+                    "JOIN pages p ON p.id = f.rowid "
+                    "JOIN documents d ON d.id = p.document_id "
+                    "WHERE d.status = 'ARCHIVED' AND NOT EXISTS ("
+                    "SELECT 1 FROM provenance_log pl "
+                    "WHERE pl.document_id = d.id AND pl.stage = 'removed')"
+                )
+            ).scalar_one()
+            waiting_ids = [
+                row[0]
+                for row in session.execute(
+                    text(
+                        "SELECT d.id FROM documents d WHERE d.status IN "
+                        "('SUGGESTED', 'AWAITING_REVIEW') AND NOT EXISTS ("
+                        "SELECT 1 FROM provenance_log pl "
+                        "WHERE pl.document_id = d.id AND pl.stage = 'removed') "
+                        "ORDER BY d.id"
+                    )
+                ).all()
+            ]
+        return LibraryCounts(
+            searchable=int(searchable or 0),
+            waiting_review=len(waiting_ids),
+            first_waiting_document_id=int(waiting_ids[0]) if waiting_ids else None,
+        )
+
     @authorize("search_documents")
     def search(
         self,

@@ -5,7 +5,7 @@
 - Version: read from `app/__init__.py` (`__version__`), the single source.
   `pyproject.toml` reads the same value, `app/main.py --version` prints
   `Folio <version>`, and `packaging/build.ps1` passes it to the installer.
-- License: MIT. See `LICENSE`.
+- License: All rights reserved. See `LICENSE`.
 - Release metadata: `pyproject.toml` (name, description, license, version).
 
 Before a release, change `__version__` in `app/__init__.py` only. Then update

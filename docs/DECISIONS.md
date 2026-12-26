@@ -907,10 +907,10 @@ build:
   sign-in.
 
 ### D-050 One version stamp, license, installer updates and release notes
-- `app/__init__.py` `__version__` is the single version (`1.0.0`).
+- `app/__init__.py` `__version__` is the single version (currently `0.9.0`).
   `pyproject.toml` uses `[tool.setuptools.dynamic] version = {attr =
-  "app.__version__"}` and `license = {text = "MIT"}`. `LICENSE` holds the MIT
-  license. `python -m app.main --version` prints `Folio <version>` without
+  "app.__version__"}` and `license = {text = "All rights reserved"}`.
+  `LICENSE` holds the "All rights reserved" notice. `python -m app.main --version` prints `Folio <version>` without
   importing Qt (UI imports moved inside the GUI entry path, so `selftest` and
   `rebuild-index` also run without Qt libraries).
 - `packaging/folio.iss` takes the version via `/DMyAppVersion` from
@@ -925,3 +925,29 @@ build:
   Gmail test script. Code signing, Google verification and a live Gmail test
   were not run on the build machine (no certificate, Google project or test
   account is available there).
+
+## Windows fixes 1 (0.9.0)
+
+### D-051 Windows testing fixes
+- Scan or Add Papers keeps the selected job id across the 500 ms refresh. The
+  list is rebuilt only when the `(id, status, message)` tuples change, the
+  selection is restored by job id, and `_selection_changed()` sets each button
+  and a tooltip that says why a button is disabled.
+- The New Automation wizard connects Save Automation (validates the name and
+  action inputs, then accepts). Use Selected Template opens the wizard
+  prefilled from the chosen template. Actions that need input ask for it
+  (import/convert ask for a file path; generate letter asks for the template
+  number); Gmail label and draft actions only appear for the new email
+  attachment trigger, where the message id comes from the trigger.
+- Find a Document and Ask for Help show
+  `SearchService.library_counts` ("N documents searchable, M waiting for
+  review") with a button that opens the first waiting document in Review
+  Studio. Empty states are different for nothing approved, nothing matched
+  (the searched words are shown) and no AI set up.
+- Letters lists placeholder-like text found in a Word file that has no
+  `{{name}}` placeholders, explains plain-text double braces, and offers
+  Create a Sample Template (`LetterService.create_sample_template`).
+- Settings and the unexpected-error dialog have Copy Diagnostics
+  (`app/diagnostics.py`): version, self-test result and the last 100 log
+  lines, with key/token/email scrubbing. No document or email text is added.
+- Version is `0.9.0`. `LICENSE` and `pyproject.toml` use "All rights reserved".

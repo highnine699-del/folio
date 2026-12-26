@@ -99,6 +99,11 @@ class LettersScreen(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(12)
         buttons.addStretch(1)
+        self.sample_button = QPushButton(t("letters_sample_button"))
+        self.sample_button.setObjectName("lettersSampleButton")
+        self.sample_button.setEnabled(self.is_supervisor)
+        self.sample_button.clicked.connect(self.create_sample_template)
+        buttons.addWidget(self.sample_button)
         self.add_button = QPushButton(t("letters_add_template"))
         self.add_button.setObjectName("lettersAddTemplateButton")
         self.add_button.setEnabled(self.is_supervisor)
@@ -323,6 +328,19 @@ class LettersScreen(QWidget):
         self.templates.append(template)
         self._load_templates()
         self.open_template(template)
+
+    def create_sample_template(self) -> None:
+        if not self.is_supervisor or self.letters is None or self.actor is None:
+            return
+        self._clear_error()
+        try:
+            template = self.letters.create_sample_template(self.actor)
+        except FolioError as exc:
+            self._show_error(exc.message)
+            return
+        self._load_templates()
+        self.open_template(template)
+        self.result_label.setText(t("letters_sample_created"))
 
     def generate(self) -> None:
         self._clear_error()

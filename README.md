@@ -130,4 +130,4 @@ All user-facing text lives in `app/strings.py`. Services never import UI code.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+All rights reserved. See [LICENSE](LICENSE).

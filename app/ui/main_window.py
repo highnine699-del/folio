@@ -53,8 +53,10 @@ class MainWindow(QMainWindow):
         reorganise: Any = None,
         users: Any = None,
         theme: Any = None,
+        config: Any = None,
     ):
         super().__init__(parent)
+        self._config = config
         self.setWindowTitle(t("app_title"))
         self.resize(1024, 720)
         self._ingest_service = ingest
@@ -102,6 +104,7 @@ class MainWindow(QMainWindow):
         self.find = FindScreen(search=search, actor=actor)
         self.find.back_requested.connect(self.go_home)
         self.find.open_document.connect(self.open_viewer)
+        self.find.open_review.connect(self.open_review)
         self.stack.addWidget(self.find)
 
         self.letters = LettersScreen(letters=letters, actor=actor)
@@ -122,9 +125,10 @@ class MainWindow(QMainWindow):
         )
         self.stack.addWidget(self.email_assist)
 
-        self.assistant = AssistantScreen(assistant=assistant, actor=actor)
+        self.assistant = AssistantScreen(assistant=assistant, actor=actor, search=search)
         self.assistant.back_requested.connect(self.go_home)
         self.assistant.open_document.connect(self.open_viewer)
+        self.assistant.open_review.connect(self.open_review)
         self.stack.addWidget(self.assistant)
 
         self.automations = AutomationsScreen(automations=automations, actor=actor)
@@ -138,6 +142,7 @@ class MainWindow(QMainWindow):
             settings=settings,
             theme=theme,
             users=users,
+            config=config,
         )
         self.settings.back_requested.connect(self.go_home)
         self.stack.addWidget(self.settings)

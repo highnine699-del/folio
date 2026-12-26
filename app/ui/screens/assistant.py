@@ -25,17 +25,23 @@ from app.ui.strings import t
 class AssistantScreen(QWidget):
     back_requested = Signal()
     open_document = Signal(int, int)
+    open_review = Signal(int)
 
     def __init__(
         self,
         assistant: Any = None,
         actor: Any = None,
         parent: QWidget | None = None,
+        *,
+        search: Any = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("assistantScreen")
         self._service = assistant
         self._actor = actor
+        self._search = search
+        self._library: Any = None
+        self._provider = "none"
         self.result: Any = None
 
         layout = QVBoxLayout(self)
@@ -51,6 +57,25 @@ class AssistantScreen(QWidget):
         self.hint_label.setObjectName("mutedText")
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
+
+        library_row = QHBoxLayout()
+        library_row.setSpacing(12)
+        self.library_label = QLabel("")
+        self.library_label.setObjectName("assistantLibraryCounts")
+        self.library_label.setWordWrap(True)
+        library_row.addWidget(self.library_label, 1)
+        self.waiting_button = QPushButton(t("library_waiting_button"))
+        self.waiting_button.setObjectName("assistantWaitingButton")
+        self.waiting_button.setVisible(False)
+        self.waiting_button.clicked.connect(self.open_waiting_review)
+        library_row.addWidget(self.waiting_button)
+        layout.addLayout(library_row)
+
+        self.ai_status_label = QLabel("")
+        self.ai_status_label.setObjectName("assistantAiStatus")
+        self.ai_status_label.setWordWrap(True)
+        self.ai_status_label.setVisible(False)
+        layout.addWidget(self.ai_status_label)
 
         self.switch_row = QHBoxLayout()
         self.allow_documents_checkbox = QCheckBox(t("assistant_allow_documents"))
@@ -122,16 +147,65 @@ class AssistantScreen(QWidget):
         layout.addLayout(buttons)
 
     # -- data -------------------------------------------------------------
-    def refresh(self) -> None:
-        """Read the privacy switch and put the cursor in the question box."""
-        self._clear_error()
+    def _update_library(self) -> None:
+        if self._search is None or self._actor is None:
+            self._library = None
+            self.library_label.setText("")
+            self.waiting_button.setVisible(False)
+            return
+        try:
+            counts = self._search.library_counts(self._actor)
+        except (FolioError, AttributeError):
+            self._library = None
+            self.library_label.setText("")
+            self.waiting_button.setVisible(False)
+            return
+        self._library = counts
+        searchable = int(getattr(counts, "searchable", 0) or 0)
+        waiting = int(getattr(counts, "waiting_review", 0) or 0)
+        self.library_label.setText(
+            t("library_counts", searchable=searchable, waiting=waiting)
+        )
+        first_waiting = getattr(counts, "first_waiting_document_id", None)
+        self.waiting_button.setVisible(waiting > 0 and first_waiting is not None)
+
+    def _nothing_approved_message(self) -> str:
+        waiting = int(getattr(self._library, "waiting_review", 0) or 0)
+        if waiting > 0:
+            return t("library_nothing_approved_waiting", waiting=waiting)
+        return t("library_nothing_approved_none")
+
+    def open_waiting_review(self) -> None:
+        first_waiting = getattr(self._library, "first_waiting_document_id", None)
+        if first_waiting is None:
+            self._show_error(t("library_waiting_missing"))
+            return
+        self.open_review.emit(int(first_waiting))
+
+    def _read_status(self) -> bool:
         allow = False
+        provider = "none"
         if self._service is not None and self._actor is not None:
             try:
                 status = self._service.status(self._actor)
                 allow = bool(status.get("allow_documents_ai"))
+                provider = str(status.get("provider") or "none")
             except FolioError as exc:
                 self._show_error(exc.message)
+        self._provider = provider
+        if provider == "none":
+            self.ai_status_label.setText(t("assistant_no_provider"))
+            self.ai_status_label.setVisible(True)
+        else:
+            self.ai_status_label.setText("")
+            self.ai_status_label.setVisible(False)
+        return allow
+
+    def refresh(self) -> None:
+        """Read the privacy switch and put the cursor in the question box."""
+        self._clear_error()
+        allow = self._read_status()
+        self._update_library()
         self.allow_documents_checkbox.blockSignals(True)
         self.allow_documents_checkbox.setChecked(allow)
         self.allow_documents_checkbox.blockSignals(False)
@@ -171,14 +245,27 @@ class AssistantScreen(QWidget):
         if self._service is None or self._actor is None:
             self._show_error(t("assistant_not_available"))
             return
+        self._read_status()
+        self._update_library()
         try:
             result = self._service.ask(self._actor, question)
         except FolioError as exc:
             self._show_error(exc.message)
             return
         self.result = result
-        self.answer_label.setText(str(result.answer or ""))
+        answer_text = str(result.answer or "")
         sources = tuple(getattr(result, "sources", ()) or ())
+        if self._library is not None and self._library.searchable == 0:
+            answer_text = self._nothing_approved_message()
+        elif (
+            self._library is not None
+            and not sources
+            and bool(getattr(result, "insufficient", False))
+            and not bool(getattr(result, "needs_permission", False))
+            and answer_text == t("assistant_insufficient")
+        ):
+            answer_text = t("assistant_no_match", query=question)
+        self.answer_label.setText(answer_text)
         if sources:
             self.sources_heading.setVisible(True)
             self.sources_list.setVisible(True)

@@ -108,6 +108,7 @@ class ScanScreen(QWidget):
         self._results: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._last_message_job_id: int | None = None
         self._jobs: list[Any] = []
+        self._job_signature: list[tuple[Any, Any, Any]] = []
         self.ready = ingest is not None and tasks is not None and actor is not None
 
         layout = QVBoxLayout(self)
@@ -198,6 +199,7 @@ class ScanScreen(QWidget):
         self.add_button.setEnabled(self.ready)
         self.folder_button.setEnabled(self.ready)
         self.reorganise_button.setEnabled(self.ready and self.reorganise is not None)
+        self._selection_changed()
 
         self.refresh_tesseract_notice()
 
@@ -381,27 +383,47 @@ class ScanScreen(QWidget):
         except FolioError as exc:
             self.message_label.setText(exc.message)
             return []
-        self.jobs_list.blockSignals(True)
-        self.jobs_list.clear()
-        for job in jobs:
-            name = Path(job.source_ref).name if job.source_ref else ""
-            status = t(f"job_status_{job.status}")
-            line = f"{name} \u2014 {status}"
-            if job.message:
-                line += f"\n{job.message}"
-            item = QListWidgetItem(line)
-            item.setData(Qt.ItemDataRole.UserRole, job.id)
-            self.jobs_list.addItem(item)
-        self.jobs_list.blockSignals(False)
+        selected_id = self._selected_job_id()
+        signature = [(job.id, job.status, job.message) for job in jobs]
+        if signature != self._job_signature:
+            self._job_signature = signature
+            self.jobs_list.blockSignals(True)
+            try:
+                self.jobs_list.clear()
+                for job in jobs:
+                    name = Path(job.source_ref).name if job.source_ref else ""
+                    status = t(f"job_status_{job.status}")
+                    line = f"{name} \u2014 {status}"
+                    if job.message:
+                        line += f"\n{job.message}"
+                    item = QListWidgetItem(line)
+                    item.setData(Qt.ItemDataRole.UserRole, job.id)
+                    self.jobs_list.addItem(item)
+                if selected_id is not None:
+                    self._select_job_id(selected_id)
+            finally:
+                self.jobs_list.blockSignals(False)
         self._jobs = jobs
         self.empty_label.setVisible(not jobs)
-        self.cancel_button.setEnabled(False)
-        self.see_pages_button.setEnabled(False)
-        self.review_button.setEnabled(False)
         if jobs and jobs[0].id != self._last_message_job_id:
             self._last_message_job_id = jobs[0].id
             self.message_label.setText(jobs[0].message or "")
+        self._selection_changed()
         return jobs
+
+    def _selected_job_id(self) -> Any:
+        item = self.jobs_list.currentItem()
+        if item is None:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def _select_job_id(self, job_id: Any) -> bool:
+        for row in range(self.jobs_list.count()):
+            item = self.jobs_list.item(row)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == job_id:
+                self.jobs_list.setCurrentRow(row)
+                return True
+        return False
 
     def _selected_job(self) -> Any:
         item = self.jobs_list.currentItem()
@@ -436,8 +458,44 @@ class ScanScreen(QWidget):
         self.open_review.emit(int(job.document_id))
 
     def _selection_changed(self) -> None:
-        selected = self.jobs_list.currentItem() is not None
-        self.cancel_button.setEnabled(self.ready and selected)
-        can_open = self._can_open_document()
-        self.see_pages_button.setEnabled(can_open)
-        self.review_button.setEnabled(can_open)
+        job = self._selected_job()
+        if job is None or not self.ready:
+            tip = t("scan_tip_select_job") if self.ready else t("scan_not_ready")
+            cancel_enabled = False
+            cancel_tip = tip
+            open_enabled = False
+            open_tip = tip
+        else:
+            status = str(getattr(job, "status", "") or "")
+            if status in ("pending", "running"):
+                cancel_enabled = True
+                cancel_tip = t("scan_tip_cancel_ok")
+            elif status == "done":
+                cancel_enabled = False
+                cancel_tip = t("scan_tip_cancel_finished")
+            else:
+                cancel_enabled = False
+                cancel_tip = t("scan_tip_cancel_ended")
+            open_enabled = self._can_open_document()
+            if open_enabled:
+                open_tip = t("scan_tip_pages_ok")
+            elif job.duplicate_of_document_id is not None:
+                open_tip = t("scan_tip_duplicate")
+            elif status in ("pending", "running"):
+                open_tip = t("scan_tip_wait")
+            elif status == "failed":
+                open_tip = t("scan_tip_job_failed")
+            elif status == "cancelled":
+                open_tip = t("scan_tip_job_cancelled")
+            else:
+                open_tip = t("scan_tip_no_document")
+        self.cancel_button.setEnabled(cancel_enabled)
+        self.cancel_button.setToolTip(cancel_tip)
+        self.see_pages_button.setEnabled(open_enabled)
+        self.review_button.setEnabled(open_enabled)
+        if open_enabled:
+            self.see_pages_button.setToolTip(t("scan_tip_pages_ok"))
+            self.review_button.setToolTip(t("scan_tip_review_ok"))
+        else:
+            self.see_pages_button.setToolTip(open_tip)
+            self.review_button.setToolTip(open_tip)

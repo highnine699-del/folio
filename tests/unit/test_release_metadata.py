@@ -27,9 +27,14 @@ def test_installer_has_matching_default_version():
 
 def test_license_file_exists_and_pyproject_mentions_it():
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
-    assert "MIT License" in license_text
+    assert "All rights reserved" in license_text
+    assert "MIT License" not in license_text
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["license"]["text"] == "MIT"
+    assert data["project"]["license"]["text"] == "All rights reserved"
+
+
+def test_version_is_0_9_0():
+    assert __version__ == "0.9.0"
 
 
 def test_version_command_prints_version(capsys):

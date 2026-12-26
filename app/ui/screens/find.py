@@ -26,6 +26,7 @@ from app.ui.strings import t
 class FindScreen(QWidget):
     back_requested = Signal()
     open_document = Signal(int, int)
+    open_review = Signal(int)
 
     def __init__(
         self,
@@ -39,6 +40,8 @@ class FindScreen(QWidget):
         self.actor = actor
         self.hits: tuple[Any, ...] = ()
         self._loading = False
+        self._library: Any = None
+        self._last_query = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 28)
@@ -88,6 +91,19 @@ class FindScreen(QWidget):
         self.count_label = QLabel("")
         self.count_label.setObjectName("mutedText")
         layout.addWidget(self.count_label)
+
+        library_row = QHBoxLayout()
+        library_row.setSpacing(12)
+        self.library_label = QLabel("")
+        self.library_label.setObjectName("findLibraryCounts")
+        self.library_label.setWordWrap(True)
+        library_row.addWidget(self.library_label, 1)
+        self.waiting_button = QPushButton(t("library_waiting_button"))
+        self.waiting_button.setObjectName("findWaitingButton")
+        self.waiting_button.setVisible(False)
+        self.waiting_button.clicked.connect(self.open_waiting_review)
+        library_row.addWidget(self.waiting_button)
+        layout.addLayout(library_row)
 
         self.results = QListWidget()
         self.results.setObjectName("findResultsList")
@@ -152,9 +168,53 @@ class FindScreen(QWidget):
 
     # -- data -------------------------------------------------------------
     def refresh(self) -> None:
-        """Reload the filter choices and put the cursor in the search box."""
+        """Reload the counts and filter choices and focus the search box."""
+        self._clear_error()
         self._load_filters()
+        self._update_library()
+        if self._library is not None and self._library.searchable == 0:
+            self.hits = ()
+            self.results.clear()
+            self.count_label.setText("")
+            self._show_empty(self._nothing_approved_message())
+        elif not self.hits:
+            self._show_empty(t("find_prompt"))
         self.search_input.setFocus()
+
+    def _update_library(self) -> None:
+        if self.search is None or self.actor is None:
+            self._library = None
+            self.library_label.setText("")
+            self.waiting_button.setVisible(False)
+            return
+        try:
+            counts = self.search.library_counts(self.actor)
+        except (FolioError, AttributeError):
+            self._library = None
+            self.library_label.setText("")
+            self.waiting_button.setVisible(False)
+            return
+        self._library = counts
+        searchable = int(getattr(counts, "searchable", 0) or 0)
+        waiting = int(getattr(counts, "waiting_review", 0) or 0)
+        self.library_label.setText(
+            t("library_counts", searchable=searchable, waiting=waiting)
+        )
+        first_waiting = getattr(counts, "first_waiting_document_id", None)
+        self.waiting_button.setVisible(waiting > 0 and first_waiting is not None)
+
+    def _nothing_approved_message(self) -> str:
+        waiting = int(getattr(self._library, "waiting_review", 0) or 0)
+        if waiting > 0:
+            return t("library_nothing_approved_waiting", waiting=waiting)
+        return t("library_nothing_approved_none")
+
+    def open_waiting_review(self) -> None:
+        first_waiting = getattr(self._library, "first_waiting_document_id", None)
+        if first_waiting is None:
+            self._show_error(t("library_waiting_missing"))
+            return
+        self.open_review.emit(int(first_waiting))
 
     def _load_filters(self) -> None:
         options = None
@@ -194,11 +254,16 @@ class FindScreen(QWidget):
     def run_search(self) -> None:
         query = self.search_input.text().strip()
         self._clear_error()
+        self._last_query = query
+        self._update_library()
         if not query:
             self.hits = ()
             self.results.clear()
             self.count_label.setText("")
-            self._show_empty(t("find_prompt"))
+            if self._library is not None and self._library.searchable == 0:
+                self._show_empty(self._nothing_approved_message())
+            else:
+                self._show_empty(t("find_prompt"))
             return
         if self.search is None or self.actor is None:
             self.hits = ()
@@ -222,13 +287,18 @@ class FindScreen(QWidget):
             self._show_error(exc.message)
             return
         self.hits = tuple(hits)
+        self._update_library()
         self._fill_results()
 
     def _fill_results(self) -> None:
         self.results.clear()
         self.count_label.setText(t("find_results_count", count=len(self.hits)))
+        if self._library is not None and self._library.searchable == 0:
+            self.count_label.setText("")
+            self._show_empty(self._nothing_approved_message())
+            return
         if not self.hits:
-            self._show_empty(t("find_no_results"))
+            self._show_empty(t("find_no_results", query=self._last_query))
             return
         self._show_empty("")
         for hit in self.hits:

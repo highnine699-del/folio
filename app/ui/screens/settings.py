@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import __version__
+from app import __version__, diagnostics
 from app.errors import FolioError
 from app.ui.strings import t
 from app.ui.theme import MIN_SCALE
@@ -55,6 +56,7 @@ class SettingsScreen(QWidget):
         settings: Any = None,
         theme: Any = None,
         users: Any = None,
+        config: Any = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("settingsScreen")
@@ -63,6 +65,7 @@ class SettingsScreen(QWidget):
         self._settings = settings
         self._theme = theme
         self._users = users
+        self._config = config
         self._user_items: list[Any] = []
         self._is_supervisor = bool(
             actor is not None and getattr(actor, "role", "") == "supervisor"
@@ -101,6 +104,14 @@ class SettingsScreen(QWidget):
         self.version_label = QLabel(t("settings_version", version=__version__))
         self.version_label.setObjectName("settingsVersion")
         layout.addWidget(self.version_label)
+        self.copy_diagnostics_button = QPushButton(t("settings_diagnostics_button"))
+        self.copy_diagnostics_button.setObjectName("settingsCopyDiagnosticsButton")
+        self.copy_diagnostics_button.clicked.connect(self.copy_diagnostics)
+        layout.addWidget(self.copy_diagnostics_button)
+        self.diagnostics_message = QLabel("")
+        self.diagnostics_message.setObjectName("settingsDiagnosticsMessage")
+        self.diagnostics_message.setWordWrap(True)
+        layout.addWidget(self.diagnostics_message)
 
         layout.addStretch(1)
 
@@ -347,6 +358,18 @@ class SettingsScreen(QWidget):
         if not self._is_supervisor:
             self.permission_label.setText(t("settings_only_supervisor"))
             self.permission_label.setVisible(True)
+
+    # -- diagnostics ------------------------------------------------------
+    def copy_diagnostics(self) -> str:
+        """Copy version, self-test result and the last log lines. No secrets."""
+        try:
+            text = diagnostics.build_diagnostics(self._config)
+            QApplication.clipboard().setText(text)
+        except Exception:  # noqa: BLE001 - copy must never raise
+            self.diagnostics_message.setText(t("settings_diagnostics_failed"))
+            return ""
+        self.diagnostics_message.setText(t("settings_diagnostics_copied"))
+        return text
 
     # -- display ----------------------------------------------------------
     def _show_display_error(self, message: str) -> None:

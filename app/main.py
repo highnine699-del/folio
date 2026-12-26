@@ -229,6 +229,7 @@ def _open_main_window(
         reorganise=context.reorganise,
         users=context.users,
         theme=context.theme,
+        config=context.config,
     )
     main_window.sign_out_requested.connect(
         lambda: _leave_session(
@@ -297,8 +298,8 @@ def _show_sign_in(
     return signin
 
 
-def install_excepthook() -> None:
-    """Log unexpected errors and show one plain message instead of a crash."""
+def install_excepthook(config: AppConfig | None = None) -> None:
+    """Log unexpected errors and show one dialog with a Copy Diagnostics button."""
 
     def _hook(exc_type, exc, tb) -> None:
         if issubclass(exc_type, KeyboardInterrupt):
@@ -308,12 +309,13 @@ def install_excepthook() -> None:
             "Unhandled error: %s", exc_type.__name__, exc_info=(exc_type, exc, tb)
         )
         try:
-            from PySide6.QtWidgets import QApplication, QMessageBox
+            from PySide6.QtWidgets import QApplication
 
             if QApplication.instance() is not None:
-                QMessageBox.warning(
-                    None, strings.t("error_title"), strings.t("error_unexpected")
-                )
+                from app.ui.error_dialog import ErrorDialog
+
+                dialog = ErrorDialog(strings.t("error_unexpected"), config)
+                dialog.exec()
         except Exception as box_exc:  # noqa: BLE001 - never loop on a broken box
             logging.getLogger("folio.main").debug(
                 "Could not show the error box: %s", type(box_exc).__name__
@@ -345,9 +347,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(list(sys.argv if argv is None else argv))
     app.setApplicationName("Folio")
     app.setOrganizationName("Folio")
-    install_excepthook()
 
     context = build_context()
+    install_excepthook(context.config)
     context.theme.apply(app)
 
     windows: list = []

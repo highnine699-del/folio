@@ -10,6 +10,7 @@ is told plainly when it is not.
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Callable as CollectionCallable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -130,7 +131,11 @@ class LetterService:
 
         placeholders = template_store.detect_placeholders(source)
         if not placeholders:
-            raise ValidationError(strings.t("error_letter_no_placeholders"))
+            found = template_store.find_placeholder_candidates(source)
+            found_text = ", ".join(found) if found else strings.t("letters_none_found")
+            raise ValidationError(
+                strings.t("error_letter_no_placeholders", found=found_text)
+            )
         fields = template_store.default_fields(placeholders)
         fields_json = template_store.fields_to_json(fields)
 
@@ -173,6 +178,36 @@ class LetterService:
             fields=self._to_fields(fields),
             created_at=now,
         )
+
+    @authorize("register_letter_template")
+    def create_sample_template(
+        self, actor: ActorContext, name: str | None = None
+    ) -> Template:
+        """Make a small Word sample with {{name}} placeholders and register it."""
+        clean_name = (name or strings.t("letters_sample_name")).strip() or strings.t(
+            "letters_sample_name"
+        )
+        directory = self._config.templates_dir
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise FolioError(
+                strings.t("error_letter_template_copy"), retryable=True
+            ) from exc
+        temp_path = directory / f".sample-{secrets.token_hex(4)}.docx"
+        try:
+            template_store.write_sample_template(temp_path)
+        except OSError as exc:
+            raise FolioError(
+                strings.t("error_letter_template_copy"), retryable=True
+            ) from exc
+        try:
+            return self.register_template(actor, str(temp_path), clean_name)
+        finally:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @authorize("generate_letters")
     def list_templates(self, actor: ActorContext) -> list[Template]:

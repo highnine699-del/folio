@@ -113,7 +113,7 @@ def test_search_then_open_page_three_in_the_viewer(qtbot, search_window, monkeyp
     screen.search_input.setText("Zebra")
     qtbot.mouseClick(screen.search_button, Qt.MouseButton.LeftButton)
     assert screen.results.count() == 0
-    assert screen.empty_label.text() == t("find_no_results")
+    assert screen.empty_label.text() == t("find_no_results", query="Zebra")
 
     # Search again and open the hit.
     screen.search_input.setText("Mango")
