@@ -8,9 +8,13 @@ image with Tesseract's PDF text output using PyMuPDF.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import logging
 import os
+import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from app import strings
@@ -133,46 +137,159 @@ def _tesseract_pdf(image_path: Path, language: str) -> bytes:
         ) from exc
 
 
+JPEG_QUALITY = 80
+_IMAGE_LINE_RE = re.compile(r"(?m)^.*?/\S+\s+Do\s+Q\s*$")
+
+
+def _page_cache_dir(out_path: Path) -> Path:
+    """Folder for cached single-page searchable PDFs (outside derivatives)."""
+    parent = Path(out_path).resolve().parent
+    if parent.parent.name == "derivatives":
+        return parent.parent.parent / "cache" / "searchable_pages"
+    return parent / ".pagecache"
+
+
+def _jpeg_page(image_path: Path) -> tuple[bytes, float, float]:
+    """Return JPEG bytes at quality 80 and the page size in points."""
+    from PIL import Image
+
+    with Image.open(image_path) as image:
+        width_px, height_px = image.size
+        if image.mode in ("RGBA", "LA") or (
+            image.mode == "P" and "transparency" in image.info
+        ):
+            rgba = image.convert("RGBA")
+            background = Image.new("RGB", rgba.size, "white")
+            background.paste(rgba, mask=rgba.split()[-1])
+            rgb = background
+        else:
+            rgb = image.convert("RGB")
+        buffer = io.BytesIO()
+        rgb.save(buffer, format="JPEG", quality=JPEG_QUALITY)
+    width_pt = width_px * 72.0 / RENDER_DPI
+    height_pt = height_px * 72.0 / RENDER_DPI
+    return buffer.getvalue(), width_pt, height_pt
+
+
+def _strip_tesseract_image(text_doc: object, page: object) -> None:
+    """Remove the image Tesseract draws so only its invisible text stays."""
+    try:
+        parts = page.get_contents()
+        if not parts:
+            return
+        contents = page.read_contents().decode("latin-1")
+        cleaned = _IMAGE_LINE_RE.sub("", contents)
+        if cleaned == contents:
+            return
+        text_doc.update_stream(parts[0], cleaned.encode("latin-1"))
+        text_doc.xref_set_key(page.xref, "Resources/XObject", "null")
+    except Exception as exc:  # noqa: BLE001 - text layer still overlays if this fails
+        logger.debug("Could not strip the OCR image: %s", exc)
+
+
+def _build_page_pdf(image_path: Path, language: str) -> bytes:
+    """Build one page PDF: JPEG page image plus Tesseract invisible text."""
+    import pymupdf
+
+    jpeg, width_pt, height_pt = _jpeg_page(image_path)
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=width_pt, height=height_pt)
+        rect = pymupdf.Rect(0, 0, width_pt, height_pt)
+        page.insert_image(rect, stream=jpeg, keep_proportion=False)
+        text_pdf = _tesseract_pdf(image_path, language)
+        try:
+            text_doc = pymupdf.open(stream=text_pdf, filetype="pdf")
+        except Exception as exc:
+            raise FolioError(
+                strings.t("error_searchable_pdf_failed"), retryable=True, detail=str(exc)
+            ) from exc
+        try:
+            if text_doc.page_count > 0:
+                _strip_tesseract_image(text_doc, text_doc[0])
+                page.show_pdf_page(
+                    rect, text_doc, 0, overlay=True, keep_proportion=False
+                )
+        finally:
+            text_doc.close()
+        return doc.tobytes(garbage=3, deflate=True, no_new_id=True)
+    finally:
+        doc.close()
+
+
+def _page_cache_path(cache_dir: Path, image_path: Path, language: str) -> Path:
+    key = hashlib.sha256(
+        f"{image_path.resolve()}|{language}".encode()
+    ).hexdigest()[:32]
+    return cache_dir / f"{key}.pdf"
+
+
+def _cached_page_bytes(
+    cache_path: Path, image_path: Path, language: str, pymupdf: object
+) -> bytes:
+    if cache_path.is_file():
+        try:
+            data = cache_path.read_bytes()
+            if data:
+                doc = pymupdf.open(stream=data, filetype="pdf")
+                try:
+                    if doc.page_count == 1:
+                        return data
+                finally:
+                    doc.close()
+        except Exception as exc:  # noqa: BLE001 - a bad cache entry is rebuilt
+            logger.debug("Searchable page cache miss: %s", type(exc).__name__)
+    data = _build_page_pdf(image_path, language)
+    try:
+        write_bytes_atomic(cache_path, data)
+    except OSError as exc:
+        logger.debug("Could not cache a searchable page: %s", exc)
+    return data
+
+
 def make_searchable_pdf(
-    page_images: list[Path], language: str, out_path: Path
+    page_images: list[Path],
+    language: str,
+    out_path: Path,
+    *,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """Build a searchable PDF from page images and Tesseract PDF output."""
+    """Build a searchable PDF from page images and Tesseract PDF output.
+
+    Page images are embedded as JPEG at quality 80. Each page PDF is cached
+    by image path and language, so a page whose chosen OCR variant did not
+    change is copied from the cache and Tesseract is not run again. The
+    optional ``progress`` callback gets ``(page_number, page_count)``.
+    """
     try:
         import pymupdf
-        from PIL import Image
     except ImportError as exc:  # pragma: no cover - dependency is pinned
         raise FolioError(
             strings.t("error_searchable_pdf_failed"), retryable=True, detail=str(exc)
         ) from exc
 
+    out_path = Path(out_path)
+    cache_dir = _page_cache_dir(out_path)
+    total = len(page_images)
     out_doc = pymupdf.open()
     try:
-        for image_path in page_images:
+        for index, image_path in enumerate(page_images, start=1):
             image_path = Path(image_path)
-            with Image.open(image_path) as image:
-                width_px, height_px = image.size
-            width_pt = width_px * 72.0 / RENDER_DPI
-            height_pt = height_px * 72.0 / RENDER_DPI
-            page = out_doc.new_page(width=width_pt, height=height_pt)
-            rect = pymupdf.Rect(0, 0, width_pt, height_pt)
-            page.insert_image(rect, filename=str(image_path))
-            text_pdf = _tesseract_pdf(image_path, language)
+            if progress is not None:
+                progress(index, total)
+            cache_path = _page_cache_path(cache_dir, image_path, language)
+            page_bytes = _cached_page_bytes(cache_path, image_path, language, pymupdf)
+            page_doc = pymupdf.open(stream=page_bytes, filetype="pdf")
             try:
-                text_doc = pymupdf.open(stream=text_pdf, filetype="pdf")
-            except Exception as exc:
-                raise FolioError(
-                    strings.t("error_searchable_pdf_failed"), retryable=True, detail=str(exc)
-                ) from exc
-            try:
-                if text_doc.page_count > 0:
-                    page.show_pdf_page(rect, text_doc, 0, overlay=True, keep_proportion=False)
+                if page_doc.page_count > 0:
+                    out_doc.insert_pdf(page_doc, from_page=0, to_page=0)
             finally:
-                text_doc.close()
+                page_doc.close()
         temp_dir = Path(tempfile.mkdtemp(prefix=".pdf-", dir=str(out_path.parent)))
         temp_file = temp_dir / "out.pdf"
         try:
             out_doc.save(str(temp_file), garbage=3, deflate=True, no_new_id=True)
-            write_bytes_atomic(Path(out_path), temp_file.read_bytes())
+            write_bytes_atomic(out_path, temp_file.read_bytes())
         finally:
             try:
                 temp_file.unlink()
@@ -182,7 +299,7 @@ def make_searchable_pdf(
                 temp_dir.rmdir()
             except OSError:
                 pass
-        return Path(out_path)
+        return out_path
     except FolioError:
         raise
     except Exception as exc:

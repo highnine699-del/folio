@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -302,6 +303,12 @@ class ReviewService:
         self._audit.record(actor, "change", "reject_document", f"document:{document_id}")
 
     @authorize("approve_document")
-    def approve(self, actor: ActorContext, document_id: int) -> ArchiveResult:
+    def approve(
+        self,
+        actor: ActorContext,
+        document_id: int,
+        *,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> ArchiveResult:
         """Supervisor only: approve and archive the document."""
-        return self._archive.archive(actor, document_id)
+        return self._archive.archive(actor, document_id, progress=progress)

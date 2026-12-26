@@ -60,6 +60,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(t("app_title"))
         self.resize(1024, 720)
         self._ingest_service = ingest
+        self._tasks = tasks
         self._reading_service = reading
         self._review_service = review
         self._split_service = split
@@ -107,31 +108,37 @@ class MainWindow(QMainWindow):
         self.find.open_review.connect(self.open_review)
         self.stack.addWidget(self.find)
 
-        self.letters = LettersScreen(letters=letters, actor=actor)
+        self.letters = LettersScreen(letters=letters, actor=actor, tasks=tasks)
         self.letters.back_requested.connect(self.go_home)
         self.stack.addWidget(self.letters)
 
-        self.connectors = ConnectorsScreen(connectors=connectors, actor=actor)
+        self.connectors = ConnectorsScreen(
+            connectors=connectors, actor=actor, tasks=tasks
+        )
         if hasattr(self.connectors, "back_requested"):
             self.connectors.back_requested.connect(self.go_home)
         self.connectors.open_email_assist.connect(self.open_email_assist)
         self.stack.addWidget(self.connectors)
 
         self.email_assist = EmailAssistScreen(
-            email_assist=self._email_assist_service, actor=actor
+            email_assist=self._email_assist_service, actor=actor, tasks=tasks
         )
         self.email_assist.back_requested.connect(
             lambda: self.open_section("connectors")
         )
         self.stack.addWidget(self.email_assist)
 
-        self.assistant = AssistantScreen(assistant=assistant, actor=actor, search=search)
+        self.assistant = AssistantScreen(
+            assistant=assistant, actor=actor, search=search, tasks=tasks
+        )
         self.assistant.back_requested.connect(self.go_home)
         self.assistant.open_document.connect(self.open_viewer)
         self.assistant.open_review.connect(self.open_review)
         self.stack.addWidget(self.assistant)
 
-        self.automations = AutomationsScreen(automations=automations, actor=actor)
+        self.automations = AutomationsScreen(
+            automations=automations, actor=actor, tasks=tasks
+        )
         if hasattr(self.automations, "back_requested"):
             self.automations.back_requested.connect(self.go_home)
         self.stack.addWidget(self.automations)
@@ -143,6 +150,7 @@ class MainWindow(QMainWindow):
             theme=theme,
             users=users,
             config=config,
+            tasks=tasks,
         )
         self.settings.back_requested.connect(self.go_home)
         self.stack.addWidget(self.settings)
@@ -222,6 +230,7 @@ class MainWindow(QMainWindow):
             self._actor,
             document_id,
             split=self._split_service,
+            tasks=self._tasks,
         )
         screen.back_requested.connect(lambda: self.open_section("scan"))
         self._review_screen = screen
@@ -241,6 +250,7 @@ class MainWindow(QMainWindow):
             document_id,
             page_no,
             retention=self._retention_service,
+            tasks=self._tasks,
         )
         screen.back_requested.connect(lambda: self.open_section("find"))
         self._viewer_screen = screen

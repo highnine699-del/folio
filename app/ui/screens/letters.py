@@ -8,6 +8,8 @@ Microsoft Word or LibreOffice headless is on the computer.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,25 +35,36 @@ from PySide6.QtWidgets import (
 
 from app.errors import FolioError
 from app.services.letter_service import FieldSpec, GeneratedLetter, Template
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
+
+logger = logging.getLogger("folio.ui")
 
 
 class LettersScreen(QWidget):
     back_requested = Signal()
 
     def __init__(
-        self, letters: Any = None, actor: Any = None, parent: QWidget | None = None
+        self,
+        letters: Any = None,
+        actor: Any = None,
+        parent: QWidget | None = None,
+        *,
+        tasks: Callable[..., Any] | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("lettersScreen")
         self.letters = letters
         self.actor = actor
+        self.tasks = tasks
         self.templates: list[Template] = []
         self.current_template: Template | None = None
         self.current_fields: list[FieldSpec] = []
         self.last_letter: GeneratedLetter | None = None
         self.inputs: dict[str, QLineEdit] = {}
         self.is_supervisor = bool(actor is not None and getattr(actor, "role", "") == "supervisor")
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -343,22 +356,54 @@ class LettersScreen(QWidget):
         self.result_label.setText(t("letters_sample_created"))
 
     def generate(self) -> None:
+        if self._busy:
+            return
         self._clear_error()
         self._clear_fields_error()
         if self.letters is None or self.actor is None or self.current_template is None:
             self._show_error(t("error_letter_template_missing"))
             return
         values = {name: edit.text() for name, edit in self.inputs.items()}
+        template_id = self.current_template.id
+        make_pdf = self.make_pdf_box.isChecked()
+        self.result_label.setText(t("letters_generating"))
+        self._set_busy(True)
+        submit(self.tasks, self._generate_worker, template_id, values, make_pdf)
+        self._results.drain()
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for widget in (self.generate_button, self.fill_back_button, self.make_pdf_box):
+            widget.setEnabled(not busy)
+        self.edit_fields_button.setEnabled(not busy and self.is_supervisor)
+        for edit in self.inputs.values():
+            edit.setEnabled(not busy)
+
+    def _generate_worker(
+        self, template_id: int, values: dict[str, str], make_pdf: bool
+    ) -> None:
         try:
             letter = self.letters.generate(
-                self.actor,
-                self.current_template.id,
-                values,
-                self.make_pdf_box.isChecked(),
+                self.actor, template_id, values, make_pdf
             )
         except FolioError as exc:
-            self._show_error(exc.message)
-            return
+            self._results.put("error", exc.message)
+        except Exception:
+            logger.exception("Letter generation task failed")
+            self._results.put("error", t("error_letter_generate_failed"))
+        else:
+            self._results.put("letter", letter)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "letter":
+            self._set_busy(False)
+            self._show_letter(payload)
+        elif kind == "error":
+            self._set_busy(False)
+            self.result_label.setText("")
+            self._show_error(str(payload))
+
+    def _show_letter(self, letter: GeneratedLetter) -> None:
         self.last_letter = letter
         self.result_label.setText(t("letters_result_saved", path=letter.docx_path))
         if letter.pdf_path:

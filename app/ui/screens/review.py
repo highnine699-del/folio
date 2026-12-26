@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -20,7 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
+
+logger = logging.getLogger("folio.ui")
 
 REVIEWABLE = ("SUGGESTED", "AWAITING_REVIEW")
 
@@ -36,6 +41,7 @@ class ReviewScreen(QWidget):
         parent: QWidget | None = None,
         *,
         split: Any = None,
+        tasks: Callable[..., Any] | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("reviewScreen")
@@ -43,8 +49,11 @@ class ReviewScreen(QWidget):
         self.split_service = split
         self.actor = actor
         self.document_id = document_id
+        self.tasks = tasks
         self.item: Any = None
         self.index = 0
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -323,19 +332,15 @@ class ReviewScreen(QWidget):
                     self.message_label.setText(t("review_archived_note"))
         elif item.status == "REJECTED" and self.message_label.text() == "":
             self.message_label.setText(t("review_rejected"))
-        self._set_editable(reviewable)
         is_supervisor = getattr(self.actor, "role", "") == "supervisor"
         self.supervisor_label.setVisible(reviewable and not is_supervisor)
-        self.approve_button.setEnabled(reviewable and is_supervisor)
-        self.split_button.setEnabled(reviewable and self.split_service is not None)
         if not reviewable:
             self.split_panel.setVisible(False)
         else:
             self.split_panel.setVisible(self.split_panel.isVisible() and reviewable)
         if not item.pages:
             self._show_error(t("reading_no_pages"))
-            self.previous_button.setEnabled(False)
-            self.next_button.setEnabled(False)
+            self._apply_control_state()
             return
         total = len(item.pages)
         if keep_page:
@@ -343,6 +348,32 @@ class ReviewScreen(QWidget):
         else:
             self.index = 0
         self._show_page()
+        self._apply_control_state()
+
+    def _apply_control_state(self) -> None:
+        reviewable = self.item is not None and self.item.status in REVIEWABLE
+        is_supervisor = getattr(self.actor, "role", "") == "supervisor"
+        editable = reviewable and not self._busy
+        self._set_editable(editable)
+        self.approve_button.setEnabled(editable and is_supervisor)
+        self.split_button.setEnabled(editable and self.split_service is not None)
+        split_enabled = editable and self.split_service is not None
+        for widget in (
+            self.split_suggest_button,
+            self.split_apply_button,
+            self.split_cancel_button,
+        ):
+            widget.setEnabled(split_enabled)
+        if self._busy or self.item is None or not self.item.pages:
+            self.previous_button.setEnabled(False)
+            self.next_button.setEnabled(False)
+        else:
+            self.previous_button.setEnabled(self.index > 0)
+            self.next_button.setEnabled(self.index < len(self.item.pages) - 1)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._apply_control_state()
 
     def _set_editable(self, editable: bool) -> None:
         for widget in (
@@ -407,8 +438,12 @@ class ReviewScreen(QWidget):
             )
         else:
             self.selected_label.setText(t("review_choose_ocr"))
-        self.previous_button.setEnabled(self.index > 0)
-        self.next_button.setEnabled(self.index < total - 1)
+        if self._busy:
+            self.previous_button.setEnabled(False)
+            self.next_button.setEnabled(False)
+        else:
+            self.previous_button.setEnabled(self.index > 0)
+            self.next_button.setEnabled(self.index < total - 1)
 
     def show_previous(self) -> None:
         if self.index > 0:
@@ -481,22 +516,32 @@ class ReviewScreen(QWidget):
         return [(int(start), int(end)) for start, end in pairs]
 
     def apply_split(self) -> None:
-        if self.split_service is None or self.document_id is None:
+        if self.split_service is None or self.document_id is None or self._busy:
             return
         try:
             ranges = self._parse_split_ranges(self.split_ranges_input.text())
         except ValueError:
             self._show_error(t("split_invalid_ranges"))
             return
-        try:
-            results = self.split_service.apply_split(self.actor, self.document_id, ranges)
-        except FolioError as exc:
-            self._show_error(exc.message)
-            return
         self._clear_error()
-        self.message_label.setText(t("split_done", count=len(results)))
-        self._show_split(False)
-        self._load_item(keep_page=False)
+        self.message_label.setText(t("review_split_working"))
+        self._set_busy(True)
+        document_id = self.document_id
+        submit(self.tasks, self._split_worker, document_id, ranges)
+        self._results.drain()
+
+    def _split_worker(self, document_id: int, ranges: list[tuple[int, int]]) -> None:
+        try:
+            results = self.split_service.apply_split(
+                self.actor, document_id, ranges
+            )
+        except FolioError as exc:
+            self._results.put("split_error", exc.message)
+        except Exception:
+            logger.exception("Split task failed")
+            self._results.put("split_error", t("error_split_failed"))
+        else:
+            self._results.put("split_done", results)
 
     def _use_original(self) -> None:
         self._select_variant("original")
@@ -522,16 +567,66 @@ class ReviewScreen(QWidget):
         self._load_item(keep_page=True)
 
     def approve_document(self) -> None:
-        if self.review is None or self.document_id is None:
-            return
-        try:
-            result = self.review.approve(self.actor, self.document_id)
-        except FolioError as exc:
-            self._show_error(exc.message)
+        if self.review is None or self.document_id is None or self._busy:
             return
         self._clear_error()
-        self.message_label.setText(t("review_approved", folder=result.archive_path))
-        self._load_item(keep_page=True)
+        total = 1
+        if self.item is not None and self.item.pages:
+            total = len(self.item.pages)
+        self.message_label.setText(
+            t("review_archiving_page", page=1, total=total)
+        )
+        self._set_busy(True)
+        document_id = self.document_id
+        submit(self.tasks, self._approve_worker, document_id)
+        self._results.drain()
+
+    def _approve_worker(self, document_id: int) -> None:
+        def on_progress(current: int, total: int) -> None:
+            self._results.put("progress", (current, total))
+
+        try:
+            result = self.review.approve(
+                self.actor, document_id, progress=on_progress
+            )
+        except FolioError as exc:
+            self._results.put("error", exc.message)
+        except Exception:
+            logger.exception("Approve task failed")
+            self._results.put("error", t("error_job_failed"))
+        else:
+            self._results.put("approved", result)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "progress":
+            if self._busy and payload is not None:
+                current, total = payload
+                self.message_label.setText(
+                    t(
+                        "review_archiving_page",
+                        page=int(current),
+                        total=int(total),
+                    )
+                )
+        elif kind == "approved":
+            self._set_busy(False)
+            self._clear_error()
+            self.message_label.setText(
+                t("review_approved", folder=payload.archive_path)
+            )
+            self._load_item(keep_page=True)
+        elif kind == "error":
+            self._set_busy(False)
+            self._show_error(str(payload))
+        elif kind == "split_done":
+            self._set_busy(False)
+            self._clear_error()
+            self.message_label.setText(t("split_done", count=len(payload)))
+            self._show_split(False)
+            self._load_item(keep_page=False)
+        elif kind == "split_error":
+            self._set_busy(False)
+            self._show_error(str(payload))
 
     def reject_document(self) -> None:
         if self.review is None or self.document_id is None:

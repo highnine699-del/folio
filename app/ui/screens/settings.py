@@ -7,6 +7,8 @@ shown again.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -29,8 +31,11 @@ from PySide6.QtWidgets import (
 
 from app import __version__, diagnostics
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
 from app.ui.theme import MIN_SCALE
+
+logger = logging.getLogger("folio.ui")
 
 PROVIDER_ITEMS: tuple[tuple[str, str], ...] = (
     ("none", "settings_ai_provider_none"),
@@ -57,6 +62,7 @@ class SettingsScreen(QWidget):
         theme: Any = None,
         users: Any = None,
         config: Any = None,
+        tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("settingsScreen")
@@ -66,7 +72,10 @@ class SettingsScreen(QWidget):
         self._theme = theme
         self._users = users
         self._config = config
+        self._tasks = tasks
         self._user_items: list[Any] = []
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
         self._is_supervisor = bool(
             actor is not None and getattr(actor, "role", "") == "supervisor"
         )
@@ -360,16 +369,57 @@ class SettingsScreen(QWidget):
             self.permission_label.setVisible(True)
 
     # -- diagnostics ------------------------------------------------------
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.save_button.setEnabled(not busy and self._is_supervisor)
+        self.test_button.setEnabled(not busy and self._is_supervisor)
+        self.copy_diagnostics_button.setEnabled(not busy)
+
+    def _show_diagnostics_failed(self) -> None:
+        self.diagnostics_message.setText(t("settings_diagnostics_failed"))
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "diagnostics":
+            self._set_busy(False)
+            try:
+                QApplication.clipboard().setText(str(payload))
+            except Exception:  # noqa: BLE001 - copy must never raise
+                self._show_diagnostics_failed()
+                return
+            self.diagnostics_message.setText(t("settings_diagnostics_copied"))
+        elif kind == "diagnostics_error":
+            self._set_busy(False)
+            self._show_diagnostics_failed()
+        elif kind == "tested":
+            self._set_busy(False)
+            result, status = payload
+            if status is not None:
+                self._apply_status(dict(status))
+            if isinstance(result, dict):
+                self._show_message(str(result.get("message") or ""))
+            else:
+                self._show_message(t("settings_test_ok"))
+        elif kind == "test_error":
+            self._set_busy(False)
+            self._show_message(str(payload))
+
     def copy_diagnostics(self) -> str:
         """Copy version, self-test result and the last log lines. No secrets."""
+        if self._busy:
+            return ""
+        self.diagnostics_message.setText(t("settings_diagnostics_working"))
+        self._set_busy(True)
+        submit(self._tasks, self._diagnostics_worker)
+        self._results.drain()
+        return ""
+
+    def _diagnostics_worker(self) -> None:
         try:
             text = diagnostics.build_diagnostics(self._config)
-            QApplication.clipboard().setText(text)
         except Exception:  # noqa: BLE001 - copy must never raise
-            self.diagnostics_message.setText(t("settings_diagnostics_failed"))
-            return ""
-        self.diagnostics_message.setText(t("settings_diagnostics_copied"))
-        return text
+            self._results.put("diagnostics_error")
+        else:
+            self._results.put("diagnostics", text)
 
     # -- display ----------------------------------------------------------
     def _show_display_error(self, message: str) -> None:
@@ -542,18 +592,26 @@ class SettingsScreen(QWidget):
         if self._service is None or self._actor is None:
             self._show_message(t("settings_ai_not_available"))
             return
-        self._show_message("")
+        if self._busy:
+            return
+        self._show_message(t("settings_testing"))
+        self._set_busy(True)
+        submit(self._tasks, self._test_worker)
+        self._results.drain()
+
+    def _test_worker(self) -> None:
         try:
             result = self._service.test_connection(self._actor)
         except FolioError as exc:
-            self._show_message(exc.message)
+            self._results.put("test_error", exc.message)
             return
+        except Exception:
+            logger.exception("AI connection test task failed")
+            self._results.put("test_error", t("error_ai_service"))
+            return
+        status = None
         try:
             status = self._service.status(self._actor)
-            self._apply_status(dict(status))
         except FolioError:
-            pass
-        if isinstance(result, dict):
-            self._show_message(str(result.get("message") or ""))
-        else:
-            self._show_message(t("settings_test_ok"))
+            status = None
+        self._results.put("tested", (result, status))

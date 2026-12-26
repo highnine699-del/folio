@@ -612,6 +612,23 @@ TEXT: dict[str, str] = {
     "reorganise_none_filed": "Nothing was filed.",
     "reorganise_not_supervisor": "You need a supervisor to file documents into the archive.",
     "reorganise_back": "Back to Scan",
+    # Background work progress messages
+    "review_archiving_page": "Archiving page {page} of {total}...",
+    "review_split_working": "Splitting the document. Please wait.",
+    "scan_reorganise_previewing": "Checking the folder. Please wait.",
+    "scan_reorganise_filing": "Filing the documents. Please wait.",
+    "letters_generating": "Making the letter. Please wait.",
+    "connectors_connecting": "Connecting to Google. Please wait.",
+    "connectors_testing": "Testing the connection. Please wait.",
+    "connectors_fetching": "Fetching Gmail attachments. Please wait.",
+    "email_assist_loading": "Loading recent messages. Please wait.",
+    "email_assist_reconnecting": "Reconnecting to Google. Please wait.",
+    "email_assist_drafting": "Creating the draft. Please wait.",
+    "settings_testing": "Testing the connection. Please wait.",
+    "settings_diagnostics_working": "Collecting diagnostics. Please wait.",
+    "assistant_thinking": "Looking for an answer. Please wait.",
+    "automations_running": "Running the automation. Please wait.",
+    "viewer_removing": "Removing the files. Please wait.",
 }
 
 

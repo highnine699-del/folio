@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Signal
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
 
 logger = logging.getLogger(__name__)
@@ -29,11 +31,16 @@ class ConnectorsScreen(QWidget):
         connectors: Any = None,
         actor: Any = None,
         parent: QWidget | None = None,
+        *,
+        tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self._connectors = connectors
         self._actor = actor
+        self._tasks = tasks
         self._items: list[Any] = []
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         layout = QVBoxLayout(self)
         self.heading = QLabel(t("connectors_heading"))
@@ -114,57 +121,107 @@ class ConnectorsScreen(QWidget):
         else:
             self.message_label.setText(t("connectors_loaded"))
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for button in (
+            self.connect_button,
+            self.disconnect_button,
+            self.test_button,
+            self.fetch_button,
+            self.refresh_button,
+        ):
+            button.setEnabled(not busy)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind in ("connected", "fetched", "tested"):
+            self._set_busy(False)
+        if kind == "connected":
+            self.refresh()
+            self.message_label.setText(t("connectors_connect_done"))
+        elif kind == "fetched":
+            self.message_label.setText(
+                t("connectors_fetch_done", count=len(payload))
+            )
+        elif kind == "tested":
+            self.message_label.setText(
+                t("connectors_loaded")
+                if payload
+                else t("error_google_reconnect")
+            )
+        elif kind == "error":
+            self._set_busy(False)
+            self.message_label.setText(str(payload))
+
     def connect_google(self) -> None:
         if self._connectors is None or self._actor is None:
             self.message_label.setText(t("connectors_not_available"))
             return
+        if self._busy:
+            return
+        self.message_label.setText(t("connectors_connecting"))
+        self._set_busy(True)
+        submit(self._tasks, self._connect_worker)
+        self._results.drain()
+
+    def _connect_worker(self) -> None:
         try:
             self._connectors.connect_google_interactive(self._actor)
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return
+            self._results.put("error", exc.message)
         except Exception:  # pragma: no cover - defensive
             logger.exception("Could not connect Google")
-            self.message_label.setText(t("error_google_sign_in_failed"))
-            return
-        self.refresh()
-        self.message_label.setText(t("connectors_connect_done"))
+            self._results.put("error", t("error_google_sign_in_failed"))
+        else:
+            self._results.put("connected")
 
     def fetch_attachments(self) -> None:
         if self._connectors is None or self._actor is None:
             self.message_label.setText(t("connectors_not_available"))
             return
+        if self._busy:
+            return
         item = self._selected_item()
         connector_id = getattr(item, "id", None) if item is not None else None
+        self.message_label.setText(t("connectors_fetching"))
+        self._set_busy(True)
+        submit(self._tasks, self._fetch_worker, connector_id)
+        self._results.drain()
+
+    def _fetch_worker(self, connector_id: Any) -> None:
         try:
             results = self._connectors.fetch_gmail_attachments(
                 self._actor, connector_id
             )
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return
+            self._results.put("error", exc.message)
         except Exception:  # pragma: no cover - defensive
             logger.exception("Could not fetch Gmail attachments")
-            self.message_label.setText(t("error_google_unreachable"))
-            return
-        self.message_label.setText(t("connectors_fetch_done", count=len(results)))
+            self._results.put("error", t("error_google_unreachable"))
+        else:
+            self._results.put("fetched", results)
 
     def test_connection(self) -> None:
         if self._connectors is None or self._actor is None:
             self.message_label.setText(t("connectors_not_available"))
             return
+        if self._busy:
+            return
         item = self._selected_item()
         if item is None:
             self.message_label.setText(t("connectors_select_hint"))
             return
+        self.message_label.setText(t("connectors_testing"))
+        self._set_busy(True)
+        submit(self._tasks, self._test_worker, item.id)
+        self._results.drain()
+
+    def _test_worker(self, connector_id: Any) -> None:
         try:
-            ok = self._connectors.test_connection(self._actor, item.id)
+            ok = self._connectors.test_connection(self._actor, connector_id)
         except Exception:  # noqa: BLE001  # pragma: no cover - defensive
-            self.message_label.setText(t("error_google_unreachable"))
-            return
-        self.message_label.setText(
-            t("connectors_loaded") if ok else t("error_google_reconnect")
-        )
+            self._results.put("error", t("error_google_unreachable"))
+        else:
+            self._results.put("tested", bool(ok))
 
     def disconnect_selected(self) -> None:
         if self._connectors is None or self._actor is None:

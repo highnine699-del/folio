@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,7 +72,13 @@ class ArchiveService:
         return Path(value).expanduser() if value else self._config.archive_dir
 
     @authorize("approve_document")
-    def archive(self, actor: ActorContext, document_id: int) -> ArchiveResult:
+    def archive(
+        self,
+        actor: ActorContext,
+        document_id: int,
+        *,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> ArchiveResult:
         """Approve and copy one document into the archive folder tree."""
         with self._session_factory() as session:
             document = session.get(Document, document_id)
@@ -111,6 +118,37 @@ class ArchiveService:
                 .filter(DocumentFile.page_id.is_not(None))
                 .all()
             )
+            # Variants and hash recorded when the searchable PDF was built.
+            read_row = (
+                session.query(ProvenanceLog)
+                .filter(ProvenanceLog.document_id == document_id)
+                .filter(ProvenanceLog.stage == "read")
+                .order_by(ProvenanceLog.id.desc())
+                .first()
+            )
+            recorded_variants: list[tuple[int, str]] = []
+            recorded_sha = ""
+            recorded_rel = ""
+            if read_row is not None and read_row.detail_json:
+                try:
+                    read_detail = json.loads(read_row.detail_json)
+                except (ValueError, TypeError):
+                    read_detail = {}
+                if isinstance(read_detail, dict):
+                    for item in read_detail.get("page_inputs") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            page_no = int(item.get("page_no") or 0)
+                        except (TypeError, ValueError):
+                            page_no = 0
+                        recorded_variants.append(
+                            (page_no, str(item.get("selected_ocr") or ""))
+                        )
+                    recorded_sha = str(
+                        read_detail.get("searchable_pdf_sha256") or ""
+                    )
+                    recorded_rel = str(read_detail.get("searchable_pdf") or "")
         if status in ("APPROVED", "ARCHIVED"):
             raise ValidationError(strings.t("error_review_finished"))
         if status not in REVIEW_STATUSES:
@@ -158,11 +196,46 @@ class ArchiveService:
             language = self._settings.get(SYSTEM_ACTOR, "ocr_language") or "eng"
         except FolioError:
             language = "eng"
+        total_pages = len(selected_images)
         searchable_rel_path = (
             self._config.derivatives_dir / source_sha / "searchable.pdf"
         )
-        ocr.make_searchable_pdf(selected_images, language, searchable_rel_path)
-        searchable_sha = receive.sha256_file(searchable_rel_path)
+        candidate = self._config.data_root / recorded_rel if recorded_rel else None
+        if candidate is not None and candidate.is_file():
+            searchable_rel_path = candidate
+        current_variants = [
+            (int(item["page_no"]), str(item["selected_ocr"])) for item in page_inputs
+        ]
+        searchable_sha = ""
+        reused = False
+        if (
+            recorded_variants == current_variants
+            and recorded_sha
+            and searchable_rel_path.is_file()
+        ):
+            try:
+                if receive.sha256_file(searchable_rel_path) == recorded_sha:
+                    reused = True
+                    searchable_sha = recorded_sha
+            except OSError:
+                reused = False
+        if reused:
+            if progress is not None:
+                progress(1, total_pages)
+                progress(total_pages, total_pages)
+        else:
+            if progress is None:
+                ocr.make_searchable_pdf(
+                    selected_images, language, searchable_rel_path
+                )
+            else:
+                ocr.make_searchable_pdf(
+                    selected_images,
+                    language,
+                    searchable_rel_path,
+                    progress=progress,
+                )
+            searchable_sha = receive.sha256_file(searchable_rel_path)
         searchable_rel = searchable_rel_path.relative_to(self._config.data_root).as_posix()
 
         # 3. Copy the PDF into Department/Year/Document Type, never overwriting.

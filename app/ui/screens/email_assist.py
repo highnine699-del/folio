@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtWidgets import (
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
 
 logger = logging.getLogger(__name__)
@@ -28,11 +30,16 @@ class EmailAssistScreen(QWidget):
         email_assist: Any = None,
         actor: Any = None,
         parent: QWidget | None = None,
+        *,
+        tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self._service = email_assist
         self._actor = actor
+        self._tasks = tasks
         self._items: list[Any] = []
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         layout = QVBoxLayout(self)
         self.heading = QLabel(t("email_assist_heading"))
@@ -102,23 +109,48 @@ class EmailAssistScreen(QWidget):
             return str(status.get("message") or t("email_assist_reconnect_needed"))
         return t("email_assist_enabled") if status.get("enabled") else t("email_assist_disabled")
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for button in (
+            self.enable_button,
+            self.disable_button,
+            self.reconnect_button,
+            self.refresh_button,
+            self.create_draft_button,
+        ):
+            button.setEnabled(not busy)
+        self.allow_ai_checkbox.setEnabled(not busy)
+
+    def _show_error(self, message: str) -> None:
+        self.message_label.setText(message)
+        self._items = []
+        self.messages_list.clear()
+        self.draft_preview.setPlainText("")
+
     def refresh(self) -> None:
+        if self._busy:
+            return
         if self._service is None or self._actor is None:
             self.message_label.setText(t("email_assist_not_available"))
             return
+        self.message_label.setText(t("email_assist_loading"))
+        self._set_busy(True)
+        submit(self._tasks, self._refresh_worker)
+        self._results.drain()
+
+    def _refresh_worker(self) -> None:
         try:
             status = self._service.email_assist_status(self._actor)
             items = self._service.recent_email_messages(self._actor)
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            self._items = []
-            self.messages_list.clear()
-            self.draft_preview.setPlainText("")
-            return
+            self._results.put("error", exc.message)
         except Exception:  # pragma: no cover - defensive
             logger.exception("Could not load Email Assist data")
-            self.message_label.setText(t("email_assist_not_available"))
-            return
+            self._results.put("error", t("email_assist_not_available"))
+        else:
+            self._results.put("loaded", (status, items))
+
+    def _apply_loaded(self, status: dict[str, Any], items: Any) -> None:
         self._items = list(items)
         self.messages_list.clear()
         for item in self._items:
@@ -135,6 +167,26 @@ class EmailAssistScreen(QWidget):
         self.allow_ai_checkbox.blockSignals(False)
         if self._items:
             self.messages_list.setCurrentRow(0)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "loaded":
+            self._set_busy(False)
+            status, items = payload
+            self._apply_loaded(status, items)
+        elif kind == "error":
+            self._set_busy(False)
+            self._show_error(str(payload))
+        elif kind == "reconnected":
+            self._set_busy(False)
+            self.refresh()
+            self.message_label.setText(t("connectors_connect_done"))
+        elif kind == "draft_created":
+            self._set_busy(False)
+            result = payload
+            message = result.get("message") if isinstance(result, dict) else None
+            self.message_label.setText(
+                str(message or t("email_assist_draft_created"))
+            )
 
     def _show_preview(self, row: int) -> None:
         if 0 <= row < len(self._items):
@@ -172,17 +224,23 @@ class EmailAssistScreen(QWidget):
         if self._service is None or self._actor is None:
             self.message_label.setText(t("email_assist_not_available"))
             return
+        if self._busy:
+            return
+        self.message_label.setText(t("email_assist_reconnecting"))
+        self._set_busy(True)
+        submit(self._tasks, self._reconnect_worker)
+        self._results.drain()
+
+    def _reconnect_worker(self) -> None:
         try:
             self._service.reconnect_google(self._actor)
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return
+            self._results.put("error", exc.message)
         except Exception:  # pragma: no cover - defensive
             logger.exception("Could not reconnect Google for Email Assist")
-            self.message_label.setText(t("error_google_sign_in_failed"))
-            return
-        self.message_label.setText(t("connectors_connect_done"))
-        self.refresh()
+            self._results.put("error", t("error_google_sign_in_failed"))
+        else:
+            self._results.put("reconnected")
 
     def set_allow_ai(self, checked: bool) -> None:
         if self._service is None or self._actor is None:
@@ -196,18 +254,27 @@ class EmailAssistScreen(QWidget):
         if self._service is None or self._actor is None:
             self.message_label.setText(t("email_assist_not_available"))
             return
+        if self._busy:
+            return
         item = self._selected_item()
         if item is None:
             self.message_label.setText(t("error_gmail_message_required"))
             return
+        message_id = item.id
+        self.message_label.setText(t("email_assist_drafting"))
+        self._set_busy(True)
+        submit(self._tasks, self._draft_worker, message_id)
+        self._results.drain()
+
+    def _draft_worker(self, message_id: Any) -> None:
         try:
-            result = self._service.create_draft(self._actor, message_id=item.id)
+            result = self._service.create_draft(
+                self._actor, message_id=message_id
+            )
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return
+            self._results.put("error", exc.message)
         except Exception:  # pragma: no cover - defensive
             logger.exception("Could not create Gmail draft")
-            self.message_label.setText(t("error_google_unreachable"))
-            return
-        message = result.get("message") if isinstance(result, dict) else None
-        self.message_label.setText(str(message or t("email_assist_draft_created")))
+            self._results.put("error", t("error_google_unreachable"))
+        else:
+            self._results.put("draft_created", result)

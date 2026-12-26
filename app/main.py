@@ -34,6 +34,7 @@ from app.services.search_service import SearchService
 from app.services.settings_service import SettingsService
 from app.services.split_service import SplitService
 from app.services.user_service import UserService
+from app.timing import install_slow_call_logging
 from app.workers.runner import JobRunner
 
 if TYPE_CHECKING:  # pragma: no cover - type hints only, no Qt import at module load
@@ -168,6 +169,28 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         theme=theme,
         automation_runner=automation_runner,
         scheduler=scheduler,
+    )
+    # Log every service call slower than one second (method name only).
+    install_slow_call_logging(
+        [
+            settings,
+            users,
+            jobs,
+            audit,
+            ingest,
+            reading,
+            archive,
+            review,
+            retention,
+            split,
+            reorganise,
+            search,
+            letters,
+            connectors,
+            assistant,
+            ai_settings,
+            automations,
+        ]
     )
     # Flexible aliases for connector access.
     context.connector = connectors

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from app import strings
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
 
 logger = logging.getLogger(__name__)
@@ -313,11 +315,16 @@ class AutomationsScreen(QWidget):
         automations: Any = None,
         actor: Any = None,
         parent: QWidget | None = None,
+        *,
+        tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self._automations = automations
         self._actor = actor
+        self._tasks = tasks
         self._items: list[Any] = []
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         layout = QVBoxLayout(self)
         self.heading = QLabel(t("automations_heading"))
@@ -454,20 +461,53 @@ class AutomationsScreen(QWidget):
         self.message_label.setText(t("automations_template_loaded"))
         self.open_wizard(definition)
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for button in (
+            self.create_button,
+            self.run_button,
+            self.toggle_button,
+            self.refresh_button,
+            self.use_template_button,
+        ):
+            button.setEnabled(not busy)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "ran":
+            self._set_busy(False)
+            self.refresh()
+            self.message_label.setText(
+                t("automations_run_done", status=getattr(payload, "status", ""))
+            )
+        elif kind == "error":
+            self._set_busy(False)
+            self.message_label.setText(str(payload))
+
     def run_selected(self) -> None:
+        if self._busy:
+            return
         item = self._selected_item()
         if item is None or self._automations is None or self._actor is None:
             self.message_label.setText(t("automations_empty"))
             return
+        automation_id = item.id
+        self.message_label.setText(t("automations_running"))
+        self._set_busy(True)
+        submit(self._tasks, self._run_worker, automation_id)
+        self._results.drain()
+
+    def _run_worker(self, automation_id: int) -> None:
         try:
-            result = self._automations.run_automation(self._actor, item.id)
+            result = self._automations.run_automation(
+                self._actor, automation_id
+            )
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return
-        self.refresh()
-        self.message_label.setText(
-            t("automations_run_done", status=getattr(result, "status", ""))
-        )
+            self._results.put("error", exc.message)
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Could not run automation")
+            self._results.put("error", t("automations_not_available"))
+        else:
+            self._results.put("ran", result)
 
     def toggle_selected(self) -> None:
         item = self._selected_item()

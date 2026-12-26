@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from html import escape
 from typing import Any
 
@@ -19,7 +21,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
+
+logger = logging.getLogger("folio.ui")
 
 
 class AssistantScreen(QWidget):
@@ -34,15 +39,19 @@ class AssistantScreen(QWidget):
         parent: QWidget | None = None,
         *,
         search: Any = None,
+        tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("assistantScreen")
         self._service = assistant
         self._actor = actor
         self._search = search
+        self._tasks = tasks
         self._library: Any = None
         self._provider = "none"
         self.result: Any = None
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 28)
@@ -231,7 +240,19 @@ class AssistantScreen(QWidget):
             self.allow_documents_checkbox.setChecked(not bool(checked))
             self.allow_documents_checkbox.blockSignals(False)
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.ask_button.setEnabled(not busy)
+        self.question_input.setEnabled(not busy)
+        can_switch = bool(
+            self._actor is not None
+            and getattr(self._actor, "role", "") == "supervisor"
+        )
+        self.allow_documents_checkbox.setEnabled(not busy and can_switch)
+
     def ask(self) -> None:
+        if self._busy:
+            return
         question = self.question_input.text().strip()
         self._clear_error()
         self.answer_label.setText("")
@@ -247,11 +268,32 @@ class AssistantScreen(QWidget):
             return
         self._read_status()
         self._update_library()
+        self.answer_label.setText(t("assistant_thinking"))
+        self._set_busy(True)
+        submit(self._tasks, self._ask_worker, question)
+        self._results.drain()
+
+    def _ask_worker(self, question: str) -> None:
         try:
             result = self._service.ask(self._actor, question)
         except FolioError as exc:
-            self._show_error(exc.message)
-            return
+            self._results.put("error", exc.message)
+        except Exception:
+            logger.exception("Ask task failed")
+            self._results.put("error", t("assistant_not_available"))
+        else:
+            self._results.put("answer", (question, result))
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "error":
+            self._set_busy(False)
+            self._show_error(str(payload))
+        elif kind == "answer":
+            self._set_busy(False)
+            question, result = payload
+            self._show_answer(question, result)
+
+    def _show_answer(self, question: str, result: Any) -> None:
         self.result = result
         answer_text = str(result.answer or "")
         sources = tuple(getattr(result, "sources", ()) or ())

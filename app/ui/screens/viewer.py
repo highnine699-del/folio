@@ -7,6 +7,8 @@ go back to the results.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +29,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.errors import FolioError
+from app.ui.background import UiTaskQueue, submit
 from app.ui.strings import t
+
+logger = logging.getLogger("folio.ui")
 
 
 class RemoveDocumentDialog(QDialog):
@@ -127,6 +132,7 @@ class DocumentViewerScreen(QWidget):
         parent: QWidget | None = None,
         *,
         retention: Any = None,
+        tasks: Callable[..., Any] | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("viewerScreen")
@@ -134,9 +140,12 @@ class DocumentViewerScreen(QWidget):
         self._retention = retention
         self.actor = actor
         self.document_id = document_id
+        self._tasks = tasks
         self.view: Any = None
         self.pages: tuple[Any, ...] = ()
         self.index = 0
+        self._busy = False
+        self._results = UiTaskQueue(self, self._handle_result)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -329,8 +338,50 @@ class DocumentViewerScreen(QWidget):
         target = folder if folder.is_dir() else folder.parent
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.open_folder_button.setEnabled(not busy)
+        self.remove_button.setEnabled(
+            not busy
+            and self._retention is not None
+            and getattr(self.actor, "role", "") == "supervisor"
+        )
+        if busy or not self.pages:
+            self.previous_button.setEnabled(False)
+            self.next_button.setEnabled(False)
+        else:
+            self.previous_button.setEnabled(self.index > 0)
+            self.next_button.setEnabled(self.index < len(self.pages) - 1)
+
+    def _handle_result(self, kind: str, payload: Any) -> None:
+        if kind == "removed":
+            self._set_busy(False)
+            self.error_label.setVisible(False)
+            self.message_label.setText(t("retention_done"))
+            self.message_label.setVisible(True)
+            self.remove_button.setEnabled(False)
+            self.open_folder_button.setEnabled(False)
+            self.previous_button.setEnabled(False)
+            self.next_button.setEnabled(False)
+        elif kind == "error":
+            self._set_busy(False)
+            self._show_error(str(payload))
+
+    def _remove_worker(self, document_id: int, reason: str) -> None:
+        try:
+            self._retention.remove_document_files(
+                self.actor, document_id, reason
+            )
+        except FolioError as exc:
+            self._results.put("error", exc.message)
+        except Exception:
+            logger.exception("Retention removal task failed")
+            self._results.put("error", t("error_retention_failed"))
+        else:
+            self._results.put("removed")
+
     def remove_document(self) -> None:
-        if self._retention is None or self.document_id is None:
+        if self._retention is None or self.document_id is None or self._busy:
             return
         try:
             plan = self._retention.preview_removal(self.actor, self.document_id)
@@ -349,17 +400,9 @@ class DocumentViewerScreen(QWidget):
         dialog = RemoveDocumentDialog(plan, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            self._retention.remove_document_files(
-                self.actor, self.document_id, dialog.reason()
-            )
-        except FolioError as exc:
-            self._show_error(exc.message)
-            return
-        self.error_label.setVisible(False)
-        self.message_label.setText(t("retention_done"))
+        self.message_label.setText(t("viewer_removing"))
         self.message_label.setVisible(True)
-        self.remove_button.setEnabled(False)
-        self.open_folder_button.setEnabled(False)
-        self.previous_button.setEnabled(False)
-        self.next_button.setEnabled(False)
+        self._set_busy(True)
+        document_id = self.document_id
+        submit(self._tasks, self._remove_worker, document_id, dialog.reason())
+        self._results.drain()

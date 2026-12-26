@@ -109,6 +109,7 @@ class ScanScreen(QWidget):
         self._last_message_job_id: int | None = None
         self._jobs: list[Any] = []
         self._job_signature: list[tuple[Any, Any, Any]] = []
+        self._reorganise_busy = False
         self.ready = ingest is not None and tasks is not None and actor is not None
 
         layout = QVBoxLayout(self)
@@ -280,22 +281,42 @@ class ScanScreen(QWidget):
         if folder:
             self.start_reorganise(folder)
 
+    def _set_reorganise_busy(self, busy: bool) -> None:
+        self._reorganise_busy = busy
+        self.reorganise_button.setEnabled(
+            not busy and self.ready and self.reorganise is not None
+        )
+
     def start_reorganise(self, folder: str) -> bool:
-        """Show the proposed filing and, if accepted, import and file the files."""
-        if not self.ready or self.reorganise is None:
+        """Check the folder in the background, then show the proposed filing."""
+        if not self.ready or self.reorganise is None or self._reorganise_busy:
             return False
+        self._set_reorganise_busy(True)
+        self.message_label.setText(t("scan_reorganise_previewing"))
+        self.tasks(self._reorganise_preview_worker, folder)
+        self.process_results()
+        return True
+
+    def _reorganise_preview_worker(self, folder: str) -> None:
         try:
             plan = self.reorganise.preview_folder(self.actor, folder)
         except FolioError as exc:
-            self.message_label.setText(exc.message)
-            return False
+            self._results.put(("reorganise_error", exc.message))
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Folder reorganise preview task failed")
+            self._results.put(("reorganise_error", t("error_job_failed")))
+        else:
+            self._results.put(("reorganise_plan", (folder, plan)))
+
+    def _show_reorganise_dialog(self, folder: str, plan: Any) -> None:
         can_file = getattr(self.actor, "role", "") == "supervisor"
         dialog = ReorganiseDialog(plan, can_file=can_file, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
-            return False
-        self.message_label.setText(t("scan_importing"))
+            self._set_reorganise_busy(False)
+            return
+        self.message_label.setText(t("scan_reorganise_filing"))
         self.tasks(self._reorganise_worker, folder)
-        return True
+        self.process_results()
 
     def _reorganise_worker(self, folder: str) -> None:
         try:
@@ -360,6 +381,13 @@ class ScanScreen(QWidget):
                 break
             if kind == "error":
                 self.message_label.setText(str(payload))
+                self._set_reorganise_busy(False)
+            elif kind == "reorganise_plan":
+                folder, plan = payload
+                self._show_reorganise_dialog(folder, plan)
+            elif kind == "reorganise_error":
+                self.message_label.setText(str(payload))
+                self._set_reorganise_busy(False)
             elif kind == "job":
                 if payload.message:
                     self.message_label.setText(payload.message)
@@ -369,6 +397,7 @@ class ScanScreen(QWidget):
                 self.refresh_jobs()
             elif kind == "reorganise":
                 filed, first_message = payload
+                self._set_reorganise_busy(False)
                 message = t("reorganise_done", count=filed)
                 if first_message:
                     message = f"{message} {first_message}"
