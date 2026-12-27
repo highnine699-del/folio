@@ -111,7 +111,11 @@ Security as built through Phase 11 (hardening) and Phase 12 backup and restore. 
 - Archived files are created exclusively (`open(..., "xb")`): an existing
   file is never overwritten; a clash takes `_2`, `_3`, ... .
 - The archive record and its audit row are committed in one transaction. A
-  failure removes the copied file, so no archive row and no stray file remain.
+  pending-intent journal record in `<data root>/journal/` names the exact
+  target file before the copy and is cleared after the commit. On a crash
+  between copy and commit, startup moves that one recorded file to
+  `<data root>/recycle/orphans/`; archive folders are never scanned and no
+  file inside an archive folder is ever deleted.
 - AI providers are optional (`ai_provider = none` by default). AI replies are
   strictly validated JSON and are only suggestions; every AI reply can be
   corrected by a human before approval. Document text is not sent anywhere

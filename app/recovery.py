@@ -1,13 +1,19 @@
-"""Startup recovery helpers: remove unfinished temporary files after a crash."""
+"""Startup recovery helpers: remove unfinished temporary files after a crash.
+
+Only ``*.part`` files and explicitly recorded archive journal entries are
+handled. Archive folders are never scanned and nothing inside an archive
+folder is ever deleted.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable
+import shutil
+import uuid
 from pathlib import Path
 
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import AppConfig
 from app.db.models import ProvenanceLog
@@ -40,15 +46,8 @@ def cleanup_part_files(config: AppConfig) -> int:
     return removed
 
 
-def cleanup_orphan_archive_files(
-    session_factory: sessionmaker, archive_roots: Iterable[Path | str]
-) -> int:
-    """Remove archive PDFs that have no archived provenance row.
-
-    Only files inside the archive roots are touched. A file is kept when its
-    path relative to the root matches the ``archive_path`` of an archived
-    provenance row. Returns the number of files removed.
-    """
+def _archived_paths(session_factory: sessionmaker[Session]) -> set[str]:
+    """Relative archive paths that have an ``archived`` provenance row."""
     referenced: set[str] = set()
     with session_factory() as session:
         rows = (
@@ -69,34 +68,84 @@ def cleanup_orphan_archive_files(
         if not archive_path:
             continue
         referenced.add(str(archive_path).replace("\\", "/").lstrip("/"))
+    return referenced
 
-    removed = 0
-    seen_roots: set[Path] = set()
-    for root in archive_roots:
+
+def _quarantine(config: AppConfig, source: Path) -> Path:
+    """Move one recorded archive file into ``recycle/orphans`` and return it."""
+    orphans = config.recycle_dir / "orphans"
+    orphans.mkdir(parents=True, exist_ok=True)
+    target = orphans / f"{source.stem}-{uuid.uuid4().hex[:8]}{source.suffix}"
+    shutil.move(str(source), str(target))
+    return target
+
+
+def recover_archive_journal(
+    config: AppConfig, session_factory: sessionmaker[Session]
+) -> int:
+    """Resolve pending archive journal records left by a crash.
+
+    Each record names one exact target file. When the archived provenance row
+    does not exist, that one file is moved to ``recycle/orphans`` (never
+    deleted). When the row exists, the record is simply cleared. Archive
+    folders are never scanned. Returns the number of files moved.
+    """
+    journal_dir = config.journal_dir
+    if not journal_dir.is_dir():
+        return 0
+    try:
+        records = sorted(journal_dir.glob("*.json"))
+    except OSError:
+        return 0
+    if not records:
+        return 0
+    referenced = _archived_paths(session_factory)
+    moved = 0
+    for record in records:
         try:
-            folder = Path(root).expanduser()
-            resolved = folder.resolve()
-        except OSError:
+            data = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            logger.warning("Ignored an unreadable archive journal record: %s", record.name)
             continue
-        if resolved in seen_roots or not resolved.is_dir():
+        if not isinstance(data, dict):
+            logger.warning("Ignored an invalid archive journal record: %s", record.name)
             continue
-        seen_roots.add(resolved)
-        try:
-            candidates = list(folder.rglob("*.pdf"))
-        except OSError:
+        archive_path = str(data.get("archive_path") or "").replace("\\", "/").lstrip("/")
+        target_raw = data.get("target")
+        if not archive_path or not target_raw:
+            logger.warning("Ignored an incomplete archive journal record: %s", record.name)
             continue
-        for path in candidates:
+        if archive_path in referenced:
+            # The database commit succeeded; the record was just not cleared.
             try:
-                if not path.is_file():
-                    continue
-                relative = path.relative_to(folder).as_posix()
-            except (OSError, ValueError):
-                continue
-            if relative in referenced:
-                continue
-            try:
-                path.unlink()
-                removed += 1
+                record.unlink(missing_ok=True)
             except OSError as exc:
-                logger.debug("Could not remove orphan archive file %s: %s", relative, exc)
-    return removed
+                logger.debug("Could not clear archive journal record: %s", exc)
+            continue
+        source = Path(str(target_raw))
+        if not source.is_file():
+            try:
+                record.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Could not clear archive journal record: %s", exc)
+            continue
+        try:
+            destination = _quarantine(config, source)
+        except OSError as exc:
+            logger.warning(
+                "Could not move uncommitted archive file %s to recycle: %s",
+                archive_path,
+                exc,
+            )
+            continue
+        moved += 1
+        logger.info(
+            "Moved uncommitted archive file %s to recycle/orphans/%s",
+            archive_path,
+            destination.name,
+        )
+        try:
+            record.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("Could not clear archive journal record: %s", exc)
+    return moved

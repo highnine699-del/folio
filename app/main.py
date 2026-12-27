@@ -15,7 +15,7 @@ from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
 from app.errors import FolioError
 from app.logging_setup import setup_logging
-from app.recovery import cleanup_orphan_archive_files, cleanup_part_files
+from app.recovery import cleanup_part_files, recover_archive_journal
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.ai_settings_service import AiSettingsService
 from app.services.archive_service import ArchiveService
@@ -105,21 +105,14 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     audit = AuditService(factory)
     settings = SettingsService(factory)
     try:
-        archive_roots = [config.archive_dir]
-        try:
-            archive_value = settings.get(SYSTEM_ACTOR, "archive_root")
-        except FolioError:
-            archive_value = ""
-        if archive_value:
-            archive_roots.append(Path(archive_value).expanduser())
-        removed_orphans = cleanup_orphan_archive_files(factory, archive_roots)
-        if removed_orphans:
+        moved_orphans = recover_archive_journal(config, factory)
+        if moved_orphans:
             logging.getLogger("folio.main").info(
-                "Removed %s archive files with no database row", removed_orphans
+                "Moved %s uncommitted archive files to recycle/orphans", moved_orphans
             )
-    except Exception as exc:  # noqa: BLE001 - cleanup must never block startup
+    except Exception as exc:  # noqa: BLE001 - recovery must never block startup
         logging.getLogger("folio.main").debug(
-            "Archive cleanup skipped: %s", type(exc).__name__
+            "Archive journal recovery skipped: %s", type(exc).__name__
         )
     users = UserService(factory, settings, audit)
     jobs = JobService(factory, audit)
@@ -380,6 +373,9 @@ def install_excepthook(config: AppConfig | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Start Folio. Shows first-run setup when no user exists yet."""
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in ("--version", "-V", "version"):
         print(f"Folio {__version__}")

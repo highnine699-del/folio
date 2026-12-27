@@ -94,16 +94,20 @@ def test_import_renders_cleans_reads_and_builds_searchable_pdf(context, actor, t
                 .all()
             )
             by_variant = {row.variant: row for row in results}
-            assert set(by_variant) == {"original", "enhanced"}
-            assert page.selected_ocr in ("original", "enhanced")
+            assert "enhanced" in by_variant
+            assert set(by_variant) in ({"enhanced"}, {"original", "enhanced"})
+            assert page.selected_ocr in by_variant
             chosen = by_variant[page.selected_ocr]
             assert "Invoice" in chosen.text
             assert chosen.confidence is not None and chosen.confidence > 0
-            original = by_variant["original"]
-            enhanced = by_variant["enhanced"]
-            if original.confidence is not None and enhanced.confidence is not None:
-                expected = "enhanced" if enhanced.confidence > original.confidence else "original"
-                assert page.selected_ocr == expected
+            if "original" in by_variant:
+                original = by_variant["original"]
+                enhanced = by_variant["enhanced"]
+                if original.confidence is not None and enhanced.confidence is not None:
+                    expected = (
+                        "enhanced" if enhanced.confidence > original.confidence else "original"
+                    )
+                    assert page.selected_ocr == expected
 
             files = (
                 session.query(DocumentFile)
@@ -182,11 +186,16 @@ def test_image_source_is_cleaned_and_read(context, actor, tmp_path):
     assert any(name.endswith("searchable.pdf") for name in files)
 
 
-def test_selected_variant_is_the_higher_confidence(context, actor, tmp_path, monkeypatch):
+def test_selected_variant_reads_enhanced_first_and_original_only_below_threshold(
+    context, actor, tmp_path, monkeypatch
+):
     pdf = make_pdf(tmp_path / "choose.pdf", pages=1)
     monkeypatch.setattr(ocr, "make_searchable_pdf", _fake_searchable_pdf)
+    monkeypatch.setattr(ocr, "default_workers", lambda: 1)
+    calls: list[str] = []
 
     def fake_ocr(path, language="eng"):
+        calls.append(Path(path).name)
         if "original" in Path(path).name:
             return "original words", 40.0
         return "cleaned words", 80.0
@@ -194,6 +203,8 @@ def test_selected_variant_is_the_higher_confidence(context, actor, tmp_path, mon
     monkeypatch.setattr(ocr, "ocr_image", fake_ocr)
     job = context.ingest.import_file(actor, str(pdf))
     assert job.status == "done"
+    # Enhanced confidence 80 is at or above the threshold 70: the original is skipped.
+    assert len(calls) == 1 and "enhanced" in calls[0]
     with context.db.session() as session:
         page = session.query(Page).one()
         assert page.selected_ocr == "enhanced"
@@ -203,12 +214,14 @@ def test_selected_variant_is_the_higher_confidence(context, actor, tmp_path, mon
             .filter(PageOcrResult.page_id == page.id)
             .all()
         }
-        assert results == {"original": "original words", "enhanced": "cleaned words"}
+        assert results == {"enhanced": "cleaned words"}
 
-    # Flip the measured confidence: the original is chosen instead.
+    # Enhanced confidence 60 is below the threshold: the original is read too.
     second_pdf = make_pdf(tmp_path / "choose2.pdf", pages=1, text="Other text")
+    calls.clear()
 
     def fake_ocr_reverse(path, language="eng"):
+        calls.append(Path(path).name)
         if "original" in Path(path).name:
             return "original words", 90.0
         return "cleaned words", 60.0
@@ -216,6 +229,7 @@ def test_selected_variant_is_the_higher_confidence(context, actor, tmp_path, mon
     monkeypatch.setattr(ocr, "ocr_image", fake_ocr_reverse)
     job2 = context.ingest.import_file(actor, str(second_pdf))
     assert job2.status == "done"
+    assert len(calls) == 2 and "enhanced" in calls[0] and "original" in calls[1]
     with context.db.session() as session:
         page2 = session.query(Page).filter(Page.document_id == job2.document_id).one()
         assert page2.selected_ocr == "original"
@@ -379,7 +393,7 @@ def test_job_killed_mid_enhance_resumes_from_last_verified_stage(
             assert (context.config.data_root / row.file_path).is_file()
         pages = session.query(Page).order_by(Page.page_no).all()
         assert [p.selected_ocr in ("original", "enhanced") for p in pages] == [True, True]
-        assert session.query(PageOcrResult).count() == 4
+        assert session.query(PageOcrResult).count() == 2
     assert len(_derivative_files(context)) == 5
 
 
@@ -387,6 +401,9 @@ def test_job_killed_mid_read_resumes_without_duplicate_ocr(
     context, actor, tmp_path, monkeypatch
 ):
     pdf = make_pdf(tmp_path / "killed_read.pdf", pages=2, text="Read resume")
+    # Force the original OCR pass so the kill lands after the enhanced batch.
+    context.settings.set(SYSTEM_ACTOR, "ocr_confidence_threshold", "101")
+    monkeypatch.setattr(ocr, "default_workers", lambda: 1)
     real_ocr = ocr.ocr_image
     calls = {"n": 0}
 
@@ -406,7 +423,7 @@ def test_job_killed_mid_read_resumes_without_duplicate_ocr(
     with context.db.session() as session:
         document = session.get(Document, job.document_id)
         assert document.status == "ENHANCED"
-        assert session.query(PageOcrResult).count() == 2  # page 1 stored
+        assert session.query(PageOcrResult).count() == 2  # enhanced pages stored
 
     def counting_ocr(path, language="eng"):
         calls["n"] += 1
@@ -471,11 +488,12 @@ def test_reading_service_returns_pages_and_writes_read_audit(
     assert page.page_no == 1
     assert page.render_path and Path(page.render_path).is_file()
     assert page.enhanced_path and Path(page.enhanced_path).is_file()
-    assert "Invoice" in (page.original_text or "")
     assert "Invoice" in (page.enhanced_text or "")
-    assert page.original_confidence is not None
     assert page.enhanced_confidence is not None
-    assert page.selected_ocr in ("original", "enhanced")
+    # Crisp text: the enhanced confidence passes the threshold, so the original is skipped.
+    assert page.original_text is None
+    assert page.original_confidence is None
+    assert page.selected_ocr == "enhanced"
     from app.db.models import AuditLog
 
     with context.db.session() as session:
@@ -556,12 +574,12 @@ def test_scan_screen_see_pages_opens_the_reading_screen(
     reading_screen = window.current_screen()
     assert reading_screen is not window.scan
     assert reading_screen.page_label.text() == "Page 1 of 1"
-    assert "Invoice" in reading_screen.original_text.toPlainText()
+    assert reading_screen.original_text.toPlainText() == strings.t("reading_no_text")
     assert "Invoice" in reading_screen.cleaned_text.toPlainText()
     assert reading_screen.original_image.pixmap() is not None
     assert reading_screen.cleaned_image.pixmap() is not None
     assert reading_screen.original_image.pixmap().isNull() is False
-    assert "Confidence:" in reading_screen.original_confidence.text()
+    assert reading_screen.original_confidence.text() == strings.t("reading_no_text")
     assert "Confidence:" in reading_screen.cleaned_confidence.text()
     assert reading_screen.selected_label.text().startswith(strings.t("reading_selected"))
     assert reading_screen.previous_button.isEnabled() is False

@@ -116,6 +116,54 @@ def ocr_image(image_path: Path | str, language: str = "eng") -> tuple[str, float
     return text_and_confidence(data)
 
 
+def default_workers() -> int:
+    """Process count for page OCR: CPU count minus one, at least one."""
+    return max(1, (os.cpu_count() or 2) - 1)
+
+
+def _ocr_worker(task: tuple[str, str, str]) -> tuple[str, object]:
+    """Run one page OCR in a worker process and return a plain outcome."""
+    image_path, language, tesseract_path = task
+    configure_tesseract(tesseract_path)
+    try:
+        return ("ok", ocr_image(image_path, language))
+    except FolioError as exc:
+        return ("error", (exc.message, exc.retryable, exc.detail))
+
+
+def ocr_images(
+    image_paths: list[Path | str],
+    language: str = "eng",
+    *,
+    tesseract_path: str = "",
+    workers: int | None = None,
+) -> list[tuple[str, float | None]]:
+    """OCR several page images in a small process pool, keeping their order.
+
+    The pool is sized to the CPU count minus one and never larger than the
+    page count. Results come back in the same order as the input paths.
+    """
+    paths = [str(path) for path in image_paths]
+    if not paths:
+        return []
+    limit = default_workers() if workers is None else int(workers)
+    limit = max(1, min(limit, len(paths)))
+    if limit <= 1:
+        return [ocr_image(path, language) for path in paths]
+    from concurrent.futures import ProcessPoolExecutor
+
+    tasks = [(path, language, tesseract_path) for path in paths]
+    with ProcessPoolExecutor(max_workers=limit) as pool:
+        outcomes = list(pool.map(_ocr_worker, tasks))
+    results: list[tuple[str, float | None]] = []
+    for kind, payload in outcomes:
+        if kind == "error":
+            message, retryable, detail = payload
+            raise FolioError(message, retryable=retryable, detail=detail)
+        results.append(payload)
+    return results
+
+
 def _tesseract_pdf(image_path: Path, language: str) -> bytes:
     pytesseract = _tesseract()
     try:

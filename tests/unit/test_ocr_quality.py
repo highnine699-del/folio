@@ -31,13 +31,15 @@ def test_degraded_scans_ocr_quality_and_searchable_pdfs(
     assert len(result["details"]) == 2
     for item in result["details"]:
         assert item["selected_ocr"] in ("original", "enhanced")
-        assert 0.0 <= item["original_cer"] <= 1.0
+        if item["original_cer"] is not None:
+            assert 0.0 <= item["original_cer"] <= 1.0
         assert 0.0 <= item["enhanced_cer"] <= 1.0
         assert 0.0 <= item["selected_cer"] <= 1.0
 
-    # The better result is chosen by measured confidence: the enhanced text
-    # wins on these faded, skewed scans.
-    assert result["enhanced_mean_cer"] < result["original_mean_cer"]
+    # The enhanced text wins on these faded, skewed scans. The original is
+    # read only when the enhanced confidence is below the threshold.
+    if result["original_mean_cer"] is not None:
+        assert result["enhanced_mean_cer"] < result["original_mean_cer"]
     assert result["selected_mean_cer"] <= result["enhanced_mean_cer"]
 
     # The average accuracy across the set must not drop between releases.
@@ -45,7 +47,8 @@ def test_degraded_scans_ocr_quality_and_searchable_pdfs(
     assert baseline["pages"] == result["pages"]
     assert result["selected_mean_cer"] <= baseline["selected_mean_cer"] + TOLERANCE
     assert baseline["selected_mean_cer"] <= 0.05
-    assert result["original_mean_cer"] <= baseline["original_mean_cer"] + TOLERANCE
+    if result["original_mean_cer"] is not None:
+        assert result["original_mean_cer"] <= baseline["original_mean_cer"] + TOLERANCE
     assert result["enhanced_mean_cer"] <= baseline["enhanced_mean_cer"] + TOLERANCE
 
     # Every output PDF opens and is searchable.

@@ -191,8 +191,12 @@ option that fits the specification.
 - Page confidence is the mean of the word confidences above zero from
   `pytesseract.image_to_data`, rounded to two decimals. A page with no words
   gets confidence `None` and empty text.
-- The higher-confidence variant is chosen and written to
-  `pages.selected_ocr`. A tie (including two `None` values) keeps `original`.
+- The enhanced page is read first, in a small process pool sized to the CPU
+  count minus one. The original page is read only when the enhanced
+  confidence is missing or below `ocr_confidence_threshold`. When the original
+  is read too, the higher-confidence variant is chosen and written to
+  `pages.selected_ocr`; otherwise `enhanced` is chosen. A tie (including two
+  `None` values) keeps `original`.
 - A page is flagged low-confidence when the chosen confidence is below
   `ocr_confidence_threshold` (default 70). The flag is shown on the Pages and
   text screen, not stored in the database.

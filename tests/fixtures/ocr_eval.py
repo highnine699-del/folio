@@ -1,8 +1,8 @@
 """OCR quality measurement for the 16.8 gate.
 
 Character error rate (CER) is measured with rapidfuzz against the ground
-truth for three results: the original OCR text, the enhanced OCR text and
-the selected result (the higher-confidence variant per page).
+truth for the enhanced OCR text, the original OCR text when it was read and
+the selected result.
 """
 
 from __future__ import annotations
@@ -68,22 +68,32 @@ def evaluate_scans(context, actor, work_dir: Path | str) -> dict[str, object]:
                     .all()
                 }
                 truth = str(entry["ground_truth"])
-                if "original" not in results or "enhanced" not in results:
+                if "enhanced" not in results:
                     raise AssertionError(f"missing OCR results for {entry['name']}")
-                selected = results[page.selected_ocr] if page.selected_ocr else results["original"]
+                original = results.get("original")
+                selected = results.get(page.selected_ocr or "")
+                if selected is None:
+                    raise AssertionError(f"missing selected OCR result for {entry['name']}")
                 per_page.append(
                     {
                         "name": entry["name"],
                         "page_no": page.page_no,
                         "selected_ocr": page.selected_ocr,
-                        "original_cer": character_error_rate(truth, results["original"].text),
+                        "original_cer": (
+                            character_error_rate(truth, original.text)
+                            if original is not None
+                            else None
+                        ),
                         "enhanced_cer": character_error_rate(truth, results["enhanced"].text),
                         "selected_cer": character_error_rate(truth, selected.text),
                     }
                 )
 
-    def _mean(key: str) -> float:
-        return round(sum(float(item[key]) for item in per_page) / max(1, len(per_page)), 4)
+    def _mean(key: str) -> float | None:
+        values = [float(item[key]) for item in per_page if item[key] is not None]
+        if not values:
+            return None
+        return round(sum(values) / len(values), 4)
 
     return {
         "samples": len(manifest),

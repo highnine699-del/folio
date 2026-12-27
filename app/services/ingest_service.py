@@ -606,6 +606,7 @@ class IngestService:
 
         language = "eng"
         tesseract_path = ""
+        threshold = 70
         if self._settings is not None:
             try:
                 language = self._settings.get(SYSTEM_ACTOR, "ocr_language") or "eng"
@@ -615,10 +616,15 @@ class IngestService:
                 tesseract_path = self._settings.get(SYSTEM_ACTOR, "tesseract_path") or ""
             except FolioError:
                 tesseract_path = ""
+            try:
+                threshold = int(
+                    self._settings.get_int(SYSTEM_ACTOR, "ocr_confidence_threshold")
+                )
+            except (FolioError, ValueError, TypeError):
+                threshold = 70
         ocr.configure_tesseract(tesseract_path)
 
-        selections: list[dict[str, object]] = []
-        selected_images: list[Path] = []
+        page_inputs: list[dict[str, object]] = []
         for page_id, page_no in pages:
             if self._is_cancelled(job_id):
                 return self._job_info(job_id)
@@ -630,21 +636,74 @@ class IngestService:
                 return self._fail(
                     job_id, "read", strings.t("error_render_failed"), retryable=True
                 )
-            results = self._ocr_results(page_id)
-            for variant, file_row in (
-                ("original", render_file),
-                ("enhanced", enhanced_file),
-            ):
-                if variant in results:
-                    continue
-                text, confidence = ocr.ocr_image(
-                    self._config.data_root / file_row[2], language
-                )
-                self._save_ocr_result(page_id, variant, text, confidence)
-                results[variant] = (text, confidence)
-            original_conf = results["original"][1]
+            page_inputs.append(
+                {
+                    "page_id": page_id,
+                    "page_no": page_no,
+                    "render_file": render_file,
+                    "enhanced_file": enhanced_file,
+                    "results": self._ocr_results(page_id),
+                }
+            )
+
+        # OCR the enhanced page first, in a small process pool.
+        enhanced_todo = [
+            item for item in page_inputs if "enhanced" not in item["results"]
+        ]
+        if enhanced_todo:
+            outputs = ocr.ocr_images(
+                [
+                    self._config.data_root / item["enhanced_file"][2]
+                    for item in enhanced_todo
+                ],
+                language,
+                tesseract_path=tesseract_path,
+            )
+            for item, (text, confidence) in zip(enhanced_todo, outputs):
+                self._save_ocr_result(item["page_id"], "enhanced", text, confidence)
+                item["results"]["enhanced"] = (text, confidence)
+            if self._is_cancelled(job_id):
+                return self._job_info(job_id)
+
+        # OCR the original only when the enhanced confidence is below the setting.
+        original_todo: list[dict[str, object]] = []
+        for item in page_inputs:
+            if "original" in item["results"]:
+                continue
+            enhanced_conf = item["results"]["enhanced"][1]
+            if enhanced_conf is not None and enhanced_conf >= threshold:
+                continue
+            original_todo.append(item)
+        if original_todo:
+            outputs = ocr.ocr_images(
+                [
+                    self._config.data_root / item["render_file"][2]
+                    for item in original_todo
+                ],
+                language,
+                tesseract_path=tesseract_path,
+            )
+            for item, (text, confidence) in zip(original_todo, outputs):
+                self._save_ocr_result(item["page_id"], "original", text, confidence)
+                item["results"]["original"] = (text, confidence)
+            if self._is_cancelled(job_id):
+                return self._job_info(job_id)
+
+        selections: list[dict[str, object]] = []
+        selected_images: list[Path] = []
+        for item in page_inputs:
+            page_id = item["page_id"]
+            page_no = item["page_no"]
+            render_file = item["render_file"]
+            enhanced_file = item["enhanced_file"]
+            results = item["results"]
             enhanced_conf = results["enhanced"][1]
-            chosen = ocr.choose_variant(original_conf, enhanced_conf)
+            if "original" in results:
+                original_conf = results["original"][1]
+                chosen = ocr.choose_variant(original_conf, enhanced_conf)
+            else:
+                original_conf = None
+                chosen = "enhanced"
             with self._session_factory.begin() as session:
                 page = session.get(Page, page_id)
                 if page is not None and page.selected_ocr != chosen:
@@ -709,7 +768,7 @@ class IngestService:
                 {
                     "source_sha256": source_sha,
                     "ocr_language": language,
-                    "selection": "higher mean word confidence",
+                    "selection": "enhanced first; original only below confidence threshold",
                     "pages": selections,
                     "searchable_pdf": searchable_rel_path,
                     "searchable_pdf_sha256": searchable_sha,

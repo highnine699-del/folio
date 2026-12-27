@@ -5,7 +5,9 @@ Department / Year / Document Type / Department_DocType_YYYYMMDD_ShortDescription
 Never overwrites: name clashes get _2, _3, and so on. The stored original is
 re-verified first, the searchable PDF is rebuilt from the chosen page texts,
 and the archive record, provenance row and audit row are written in one
-transaction. A failure halfway leaves no archive row and no stray file.
+transaction. A pending-intent journal record is written before the archive
+copy and cleared after the commit. A failure halfway leaves no archive row;
+the copy is moved to the recycle folder, never deleted.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -250,8 +254,8 @@ class ArchiveService:
                 strings.t("error_archive_failed"), retryable=True, detail=str(exc)
             ) from exc
         stem = normalized.file_name.removesuffix(".pdf")
-        archive_file, file_name = self._copy_exclusive(
-            searchable_rel_path.read_bytes(), target_dir, stem
+        archive_file, file_name, journal_record = self._copy_exclusive(
+            searchable_rel_path.read_bytes(), target_dir, stem, folder_path
         )
         archive_path_rel = f"{folder_path}/{file_name}"
         result = ArchiveResult(
@@ -277,32 +281,94 @@ class ArchiveService:
                 page_inputs=page_inputs,
             )
         except (SQLAlchemyError, OSError, FolioError, ValidationError) as exc:
-            receive.safe_unlink(archive_file)
-            logger.warning("Archive record failed; removed archive copy: %s", exc)
+            self._quarantine_archive_copy(archive_file)
+            self._clear_journal(journal_record)
+            logger.warning(
+                "Archive record failed; moved archive copy to recycle: %s",
+                type(exc).__name__,
+            )
             if isinstance(exc, FolioError) and not isinstance(exc, ValidationError):
                 raise
             raise FolioError(strings.t("error_archive_failed"), retryable=True) from exc
+        # The database commit succeeded: the pending-intent record is no longer needed.
+        self._clear_journal(journal_record)
         return result
 
-    def _copy_exclusive(self, data: bytes, directory: Path, stem: str) -> tuple[Path, str]:
-        """Write data to a new file, adding _2, _3 on clashes. Never overwrites."""
+    def _journal_path(self) -> Path:
+        return self._config.journal_dir / f"archive-{uuid.uuid4().hex}.json"
+
+    def _write_journal(
+        self, record: Path, target: Path, archive_path: str
+    ) -> None:
+        """Write a pending-intent record that names one exact target file."""
+        record.parent.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(
+            {
+                "target": str(target.resolve()),
+                "archive_path": archive_path,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        temp = record.with_name(record.name + ".part")
+        with open(temp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, record)
+
+    def _clear_journal(self, record: Path) -> None:
+        try:
+            record.unlink(missing_ok=True)
+        except OSError as exc:  # pragma: no cover - best effort
+            logger.debug("Could not clear archive journal record: %s", exc)
+
+    def _quarantine_archive_copy(self, path: Path) -> None:
+        """Move a just-copied archive file to recycle; never delete it."""
+        try:
+            if not path.is_file():
+                return
+            orphans = self._config.recycle_dir / "orphans"
+            orphans.mkdir(parents=True, exist_ok=True)
+            target = orphans / f"{path.stem}-{uuid.uuid4().hex[:8]}{path.suffix}"
+            shutil.move(str(path), str(target))
+        except OSError as exc:  # pragma: no cover - best effort
+            logger.warning("Could not move archive copy to recycle: %s", exc)
+
+    def _copy_exclusive(
+        self,
+        data: bytes,
+        directory: Path,
+        stem: str,
+        folder_path: str,
+    ) -> tuple[Path, str, Path]:
+        """Write data to a new file, adding _2, _3 on clashes. Never overwrites.
+
+        A journal record holding the exact target path is written before the
+        copy so a crash between copy and commit can be resolved at startup.
+        """
+        record = self._journal_path()
         for index in range(1, 10000):
             name = f"{stem}.pdf" if index == 1 else f"{stem}_{index}.pdf"
             candidate = directory / name
+            if candidate.exists():
+                continue
             try:
+                self._write_journal(record, candidate, f"{folder_path}/{name}")
                 with open(candidate, "xb") as handle:
                     handle.write(data)
                     handle.flush()
                     os.fsync(handle.fileno())
-                return candidate, name
+                return candidate, name, record
             except FileExistsError:
                 continue
             except OSError as exc:
-                receive.safe_unlink(candidate)
-                logger.warning("Could not write archive file: %s", exc)
+                self._quarantine_archive_copy(candidate)
+                self._clear_journal(record)
+                logger.warning("Could not write archive file: %s", type(exc).__name__)
                 raise FolioError(
                     strings.t("error_archive_failed"), retryable=True, detail=str(exc)
                 ) from exc
+        self._clear_journal(record)
         raise FolioError(strings.t("error_archive_failed"), retryable=True)
 
     def _write_records(

@@ -38,6 +38,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
 SUBFOLDERS = (
     "originals",
     "derivatives",
+    "journal",
     "archive",
     "incoming",
     "templates",
@@ -78,6 +79,10 @@ class AppConfig:
     @property
     def archive_dir(self) -> Path:
         return self.data_root / "archive"
+
+    @property
+    def journal_dir(self) -> Path:
+        return self.data_root / "journal"
 
     @property
     def incoming_dir(self) -> Path:

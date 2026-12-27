@@ -161,7 +161,10 @@ and any new dependency.
 - Import jobs keep the Phase 1 stages and then run two more stages:
   - `enhance`: render every page at 300 dpi and make an enhanced copy;
     document status becomes `ENHANCED`.
-  - `read`: run OCR on both variants, choose the higher-confidence variant,
+  - `read`: OCR the enhanced page first in a small process pool sized to the
+    CPU count minus one; OCR the original only when the enhanced confidence
+    is below `ocr_confidence_threshold`. If the original is read too, choose
+    the higher-confidence variant,
     build the searchable PDF; document status becomes `READ` and the job
     becomes `done`.
 - `enhance` and `read` are part of the same `IngestService.import_file` run.
@@ -348,7 +351,9 @@ and any new dependency.
   the `change` audit row `approve_document` with the archive path as target.
   `audit_log`, `document_files`, `provenance_log`, and the document update
   are committed together. If the transaction fails, the copied archive file
-  is removed: no archive row, no stray file.
+  is moved to `recycle/orphans`: no archive row in the archive folder, and the
+  copy is never deleted. A pending-intent journal record names the exact
+  target file before the copy and is cleared after the commit.
 - `documents.folder_path` stores the folder relative to the archive root; the
   full archive path is on the result, the audit row and the provenance row.
 
@@ -1004,3 +1009,26 @@ build:
   AES-256-GCM with a keyring key and an offline recovery key plus SQLCipher
   as the Phase 12 code gate) and the current status. Encryption at rest and
   key recovery are **not implemented**; the Phase 12 gate stays open.
+
+### D-054 Archive journal, no folder scanning, faster page OCR
+- `cleanup_orphan_archive_files` is removed. Startup never scans an archive
+  folder and never deletes a file inside one. This protects real archives when
+  the database is empty, deleted or restored, and protects unrelated PDFs in
+  the archive folder.
+- `ArchiveService` writes a pending-intent record in `<data root>/journal/`
+  (small JSON with the exact target path and relative archive path) before
+  each archive copy, and deletes the record after the database commit. A
+  failed commit moves the just-copied file to `<data root>/recycle/orphans/`;
+  it does not delete it.
+- At startup `recover_archive_journal` reads only journal records. For each
+  record whose `archived` provenance row is missing, it moves that one file
+  to `<data root>/recycle/orphans/` and logs it. When the row exists, only the
+  record is cleared.
+- Page reading now OCRs the enhanced page first, in a small process pool
+  sized to the CPU count minus one. The original page is OCRed only when the
+  enhanced confidence is missing or below `ocr_confidence_threshold`. If the
+  reviewer chose a variant that was never read, its text stays empty.
+- Tests: `tests/unit/test_crash_recovery.py` covers an unrelated PDF never
+  touched, restart with an empty database, and a crash between copy and
+  commit moving the file to `recycle/orphans`. The 5-page degraded benchmark
+  reports 39.441 s import and 0.135 s approve on this 2-CPU Linux VM.

@@ -10,7 +10,7 @@ from file_factory import make_pdf
 from app import strings
 from app.automation.runner import recover_interrupted_runs
 from app.config import get_config
-from app.db.models import Automation, AutomationRun, Document, IngestJob
+from app.db.models import Automation, AutomationRun, Document, IngestJob, ProvenanceLog
 from app.main import build_context
 from app.security.permissions import SYSTEM_ACTOR
 
@@ -109,7 +109,7 @@ def test_stale_part_files_are_removed_on_startup(tmp_path):
     assert kept.read_bytes() == b"real original"
 
 
-def test_startup_removes_archive_files_with_no_database_row(data_root, tmp_path):
+def test_unrelated_pdf_in_archive_folder_is_never_touched(data_root, tmp_path):
     ctx = build_context(data_root)
     try:
         ctx.users.create_first_supervisor(SYSTEM_ACTOR, "Ada Boss", "2468")
@@ -124,9 +124,11 @@ def test_startup_removes_archive_files_with_no_database_row(data_root, tmp_path)
         result = ctx.review.approve(actor, job.document_id)
         archived = archive_root / result.archive_path
         assert archived.is_file()
-        orphan = archive_root / "Accounts" / "2026" / "Receipt" / "orphan.pdf"
-        orphan.parent.mkdir(parents=True, exist_ok=True)
-        orphan.write_bytes(b"%PDF-1.4 orphan")
+        # A successful archive clears its own journal record.
+        assert list(ctx.config.journal_dir.glob("*")) == []
+        unrelated = archive_root / "Accounts" / "2026" / "Receipt" / "unrelated.pdf"
+        unrelated.parent.mkdir(parents=True, exist_ok=True)
+        unrelated.write_bytes(b"%PDF-1.4 unrelated")
         stray_default = ctx.config.archive_dir / "stray.pdf"
         stray_default.write_bytes(b"%PDF-1.4 stray")
     finally:
@@ -134,9 +136,78 @@ def test_startup_removes_archive_files_with_no_database_row(data_root, tmp_path)
 
     ctx2 = build_context(data_root)
     try:
-        assert not orphan.exists()
-        assert not stray_default.exists()
+        assert unrelated.is_file()
+        assert unrelated.read_bytes() == b"%PDF-1.4 unrelated"
+        assert stray_default.is_file()
+        assert stray_default.read_bytes() == b"%PDF-1.4 stray"
         assert archived.is_file()
-        assert ctx2.config.archive_dir.is_dir()
+        assert list((ctx2.config.recycle_dir / "orphans").glob("*")) == []
     finally:
         ctx2.close()
+
+
+def test_restart_with_empty_database_leaves_every_archive_file_in_place(tmp_path):
+    data_root = tmp_path / "folio-data"
+    ctx = build_context(data_root)
+    try:
+        ctx.users.create_first_supervisor(SYSTEM_ACTOR, "Ada Boss", "2468")
+        actor = ctx.users.sign_in("Ada Boss", "2468")
+        pdf = make_pdf(
+            tmp_path / "fees.pdf", text="Fee Payment Receipt Accounts 12/03/2026"
+        )
+        job = ctx.ingest.import_file(actor, str(pdf))
+        assert job.status == "done"
+        result = ctx.review.approve(actor, job.document_id)
+        archived = ctx.config.archive_dir / result.archive_path
+        assert archived.is_file()
+    finally:
+        ctx.close()
+    # Simulate a deleted or restored database: the archive folder stays.
+    for name in ("folio.db", "folio.db-wal", "folio.db-shm"):
+        (data_root / "db" / name).unlink(missing_ok=True)
+
+    ctx2 = build_context(data_root)
+    try:
+        with ctx2.db.session() as session:
+            assert session.query(ProvenanceLog).count() == 0
+        assert archived.is_file()
+        assert archived.read_bytes().startswith(b"%PDF")
+    finally:
+        ctx2.close()
+
+
+def test_crash_between_copy_and_commit_moves_file_to_recycle_orphans(
+    data_root, tmp_path, caplog
+):
+    config = get_config(data_root)
+    config.ensure_dirs()
+    archive_root = tmp_path / "archive"
+    target = archive_root / "Accounts" / "2026" / "Receipt" / "crashed.pdf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"%PDF-1.4 pending copy")
+    other = archive_root / "Accounts" / "2026" / "Receipt" / "other.pdf"
+    other.write_bytes(b"%PDF-1.4 other")
+    record = config.journal_dir / "archive-crash.json"
+    record.write_text(
+        json.dumps(
+            {
+                "target": str(target.resolve()),
+                "archive_path": "Accounts/2026/Receipt/crashed.pdf",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level("INFO", logger="folio.recovery"):
+        ctx = build_context(data_root)
+        try:
+            assert not target.exists()
+            assert not record.exists()
+            orphans = list((config.recycle_dir / "orphans").glob("*.pdf"))
+            assert len(orphans) == 1
+            assert orphans[0].read_bytes() == b"%PDF-1.4 pending copy"
+            assert other.is_file()
+            assert other.read_bytes() == b"%PDF-1.4 other"
+        finally:
+            ctx.close()
+    assert "Moved uncommitted archive file" in caplog.text
