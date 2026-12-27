@@ -175,11 +175,12 @@ After the `record` stage, the same job runs two more stages:
    (`pNNNN-enhanced.png`, parent = page render) with deskew, denoise, lighting
    correction and contrast boost. Each file row is committed with its hash as
    soon as the file is written. Status becomes `ENHANCED`.
-2. `read`: OCR both variants with Tesseract (`image_to_data`), store both
-   rows in `page_ocr_results`, choose the higher mean word confidence and
-   write it to `pages.selected_ocr`. Build `searchable.pdf` from the chosen
-   page images with Tesseract PDF output overlaid in PyMuPDF. Status becomes
-   `READ`.
+2. `read`: OCR the enhanced page first and the original page only when the
+   enhanced confidence is missing or below `ocr_confidence_threshold`. Store
+   each read result in `page_ocr_results`, choose the higher mean word
+   confidence and write it to `pages.selected_ocr`. Build `searchable.pdf`
+   from the chosen page images with Tesseract PDF output overlaid in PyMuPDF.
+   Status becomes `READ`.
 3. On a crash, `resume_unfinished_jobs` checks the verified files and hashes
    and continues from the last verified stage; fixed derivative names mean a
    second run makes no duplicate files.

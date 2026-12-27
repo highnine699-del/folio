@@ -54,6 +54,7 @@ def test_approve_reuses_searchable_pdf_when_variants_unchanged(
 ):
     archive_root = tmp_path / "archive"
     context.settings.set(SYSTEM_ACTOR, "archive_root", str(archive_root))
+    context.settings.set(SYSTEM_ACTOR, "ocr_confidence_threshold", "101")
     pdf = make_pdf(
         tmp_path / "fees.pdf",
         pages=2,
@@ -96,6 +97,7 @@ def test_approve_rebuilds_only_the_page_whose_variant_changed(
 ):
     archive_root = tmp_path / "archive"
     context.settings.set(SYSTEM_ACTOR, "archive_root", str(archive_root))
+    context.settings.set(SYSTEM_ACTOR, "ocr_confidence_threshold", "101")
     pdf = make_pdf(
         tmp_path / "fees.pdf",
         pages=2,

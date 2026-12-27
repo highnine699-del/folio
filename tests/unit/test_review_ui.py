@@ -54,6 +54,7 @@ def supervisor_window(qtbot, context, supervisor, qapp, tmp_path):
     actor = context.users.sign_in("Ada Boss", "2468")
     archive_root = tmp_path / "archive"
     context.settings.set(SYSTEM_ACTOR, "archive_root", str(archive_root))
+    context.settings.set(SYSTEM_ACTOR, "ocr_confidence_threshold", "101")
     window = _make_window(qtbot, context, qapp, tmp_path, actor)
     return window, context, actor, archive_root
 

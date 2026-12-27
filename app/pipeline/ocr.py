@@ -124,6 +124,8 @@ def default_workers() -> int:
 def _ocr_worker(task: tuple[str, str, str]) -> tuple[str, object]:
     """Run one page OCR in a worker process and return a plain outcome."""
     image_path, language, tesseract_path = task
+    # Limit OpenMP threads inside the worker so the pool does not oversubscribe.
+    os.environ["OMP_THREAD_LIMIT"] = "1"
     configure_tesseract(tesseract_path)
     try:
         return ("ok", ocr_image(image_path, language))
@@ -149,12 +151,23 @@ def ocr_images(
     limit = default_workers() if workers is None else int(workers)
     limit = max(1, min(limit, len(paths)))
     if limit <= 1:
+        configure_tesseract(tesseract_path)
         return [ocr_image(path, language) for path in paths]
+    import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
     tasks = [(path, language, tesseract_path) for path in paths]
-    with ProcessPoolExecutor(max_workers=limit) as pool:
-        outcomes = list(pool.map(_ocr_worker, tasks))
+    try:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=limit, mp_context=context) as pool:
+            outcomes = list(pool.map(_ocr_worker, tasks))
+    except Exception as exc:  # noqa: BLE001 - pool failure falls back to in-process OCR
+        logger.warning(
+            "OCR process pool failed; falling back to in-process OCR: %s",
+            type(exc).__name__,
+        )
+        configure_tesseract(tesseract_path)
+        return [ocr_image(path, language) for path in paths]
     results: list[tuple[str, float | None]] = []
     for kind, payload in outcomes:
         if kind == "error":

@@ -355,6 +355,7 @@ class ReviewScreen(QWidget):
         is_supervisor = getattr(self.actor, "role", "") == "supervisor"
         editable = reviewable and not self._busy
         self._set_editable(editable)
+        self._update_ocr_buttons()
         self.approve_button.setEnabled(editable and is_supervisor)
         self.split_button.setEnabled(editable and self.split_service is not None)
         split_enabled = editable and self.split_service is not None
@@ -384,10 +385,20 @@ class ReviewScreen(QWidget):
             self.update_button,
             self.reject_button,
             self.reject_reason_input,
-            self.use_original_button,
             self.use_cleaned_button,
         ):
             widget.setEnabled(editable)
+
+    def _update_ocr_buttons(self) -> None:
+        reviewable = self.item is not None and self.item.status in REVIEWABLE
+        editable = reviewable and not self._busy
+        page = self._current_page()
+        has_original = bool(page is not None and (page.original_text or "").strip())
+        self.use_original_button.setEnabled(editable and has_original)
+        if has_original:
+            self.use_original_button.setToolTip("")
+        else:
+            self.use_original_button.setToolTip(t("reading_no_text"))
 
     def _place_image(self, label: QLabel, path: str | None) -> None:
         if not path:
@@ -438,6 +449,7 @@ class ReviewScreen(QWidget):
             )
         else:
             self.selected_label.setText(t("review_choose_ocr"))
+        self._update_ocr_buttons()
         if self._busy:
             self.previous_button.setEnabled(False)
             self.next_button.setEnabled(False)

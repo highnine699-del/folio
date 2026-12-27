@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from degraded_scans import SAMPLES, _clean_page_image, degrade_image
 from PIL import Image
 
+from app.pipeline import ocr
 from app.security.permissions import SYSTEM_ACTOR
 
 
@@ -68,6 +70,8 @@ def test_five_page_degraded_import_and_approve_benchmark_and_archived_pdf(
         progress=lambda page, total: progress.append((page, total)),
     )
     approve_seconds = time.perf_counter() - approve_started
+    print(f"CPU_COUNT={os.cpu_count()}")
+    print(f"OCR_POOL_SIZE={ocr.default_workers()}")
     print(f"\nBENCHMARK_STAGE import_pipeline={import_seconds:.3f} s")
     print(f"BENCHMARK_STAGE approve_step={approve_seconds:.3f} s")
     print(f"BENCHMARK_TOTAL={import_seconds + approve_seconds:.3f} s")

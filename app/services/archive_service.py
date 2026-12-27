@@ -189,6 +189,16 @@ class ArchiveService:
             image_path = self._config.data_root / rel
             if not image_path.is_file():
                 raise ValidationError(strings.t("error_review_not_ready"))
+            # A page whose selected variant was never read has no text: refuse.
+            with self._session_factory() as session:
+                ocr_row = (
+                    session.query(PageOcrResult)
+                    .filter(PageOcrResult.page_id == page_id)
+                    .filter(PageOcrResult.variant == variant)
+                    .first()
+                )
+            if ocr_row is None or not (ocr_row.text or "").strip():
+                raise ValidationError(strings.t("reading_no_text"))
             selected_images.append(image_path)
             page_inputs.append(
                 {"page_no": page_no, "selected_ocr": variant, "file": rel}

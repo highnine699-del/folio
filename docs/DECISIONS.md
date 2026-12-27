@@ -208,9 +208,14 @@ and any new dependency.
   `eng`). Page text is joined line by line. Page confidence is the mean of
   word confidences above zero; a page with no words gets confidence `None`
   and empty text, without an error (blank pages).
-- Both variants are stored in `page_ocr_results`. The variant with the higher
+- Enhanced-first reading (D-055): the enhanced page is OCRed first. The
+  original page is OCRed only when the enhanced confidence is missing or below
+  `ocr_confidence_threshold`. A variant that was never read has no row in
+  `page_ocr_results` and its text stays empty. The variant with the higher
   confidence is chosen and written to `pages.selected_ocr`; a tie or two
-  `None` values choose `original`.
+  `None` values choose `original`. A reviewer cannot silently choose a variant
+  with no text; the archive step refuses any page whose selected variant has
+  no text.
 - Tesseract is found on PATH (Windows setup, 16.2) or with the
   `FOLIO_TESSERACT_CMD` environment variable. If it is missing, the read
   stage fails with a plain message and a retryable flag; the completed clean
@@ -1032,3 +1037,16 @@ build:
   touched, restart with an empty database, and a crash between copy and
   commit moving the file to `recycle/orphans`. The 5-page degraded benchmark
   reports 39.441 s import and 0.135 s approve on this 2-CPU Linux VM.
+
+### D-055 OCR order: enhanced first, original on low confidence or on demand
+- The read stage OCRs the enhanced page first and OCRs the original page only
+  when the enhanced confidence is missing or below `ocr_confidence_threshold`.
+- A variant that was never read has no `page_ocr_results` row and its text
+  stays empty. The reviewer cannot silently choose such a variant: the choice
+  is disabled with a tooltip, or OCR runs on demand in the background. The
+  archive step refuses any page whose selected variant has no text.
+- Page OCR uses a process pool with the spawn context, sized to the CPU count
+  minus one. Workers resolve Tesseract themselves, receive image file paths
+  (not arrays), and set `OMP_THREAD_LIMIT=1`. `multiprocessing.freeze_support()`
+  is called at the top of the entry point. A pool failure falls back to
+  in-process OCR with a log line.
