@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from app import strings
@@ -138,14 +138,96 @@ def _tesseract_pdf(image_path: Path, language: str) -> bytes:
 
 
 JPEG_QUALITY = 80
+PAGE_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _IMAGE_LINE_RE = re.compile(r"(?m)^.*?/\S+\s+Do\s+Q\s*$")
+
+
+def page_cache_dir(data_root: Path | str) -> Path:
+    """Folder that holds cached single-page searchable PDFs for a data root."""
+    return Path(data_root) / "cache" / "searchable_pages"
+
+
+def page_cache_key(image_path: Path | str, language: str) -> str:
+    """Cache key from the page image path and OCR language."""
+    return hashlib.sha256(
+        f"{Path(image_path).resolve()}|{language}".encode()
+    ).hexdigest()[:32]
+
+
+def page_cache_entry(cache_dir: Path | str, image_path: Path | str, language: str) -> Path:
+    """Path of the cached page PDF for one image and language."""
+    return Path(cache_dir) / f"{page_cache_key(image_path, language)}.pdf"
+
+
+def remove_page_cache_entries(
+    cache_dir: Path | str,
+    image_paths: Iterable[Path | str],
+    languages: Iterable[str],
+) -> int:
+    """Delete cached page PDFs for the given page images. Returns files removed."""
+    folder = Path(cache_dir)
+    if not folder.is_dir():
+        return 0
+    language_list = [str(language) for language in languages]
+    removed = 0
+    seen: set[Path] = set()
+    for image_path in image_paths:
+        for language in language_list:
+            entry = page_cache_entry(folder, image_path, language)
+            if entry in seen:
+                continue
+            seen.add(entry)
+            try:
+                if entry.is_file():
+                    entry.unlink()
+                    removed += 1
+            except OSError as exc:
+                logger.debug("Could not remove cached page: %s", exc)
+    return removed
+
+
+def prune_page_cache(cache_dir: Path | str, max_bytes: int | None = None) -> int:
+    """Remove the oldest cached page PDFs until the folder is under the cap."""
+    limit = PAGE_CACHE_MAX_BYTES if max_bytes is None else int(max_bytes)
+    folder = Path(cache_dir)
+    if limit < 0 or not folder.is_dir():
+        return 0
+    entries: list[tuple[int, str, int, Path]] = []
+    total = 0
+    try:
+        candidates = list(folder.glob("*.pdf"))
+    except OSError:
+        return 0
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            info = path.stat()
+        except OSError:
+            continue
+        entries.append((info.st_mtime_ns, path.name, info.st_size, path))
+        total += info.st_size
+    if total <= limit:
+        return 0
+    entries.sort(key=lambda item: (item[0], item[1]))
+    removed = 0
+    for _mtime, _name, size, path in entries:
+        if total <= limit:
+            break
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        removed += 1
+    return removed
 
 
 def _page_cache_dir(out_path: Path) -> Path:
     """Folder for cached single-page searchable PDFs (outside derivatives)."""
     parent = Path(out_path).resolve().parent
     if parent.parent.name == "derivatives":
-        return parent.parent.parent / "cache" / "searchable_pages"
+        return page_cache_dir(parent.parent.parent)
     return parent / ".pagecache"
 
 
@@ -218,10 +300,7 @@ def _build_page_pdf(image_path: Path, language: str) -> bytes:
 
 
 def _page_cache_path(cache_dir: Path, image_path: Path, language: str) -> Path:
-    key = hashlib.sha256(
-        f"{image_path.resolve()}|{language}".encode()
-    ).hexdigest()[:32]
-    return cache_dir / f"{key}.pdf"
+    return page_cache_entry(cache_dir, image_path, language)
 
 
 def _cached_page_bytes(
@@ -242,6 +321,7 @@ def _cached_page_bytes(
     data = _build_page_pdf(image_path, language)
     try:
         write_bytes_atomic(cache_path, data)
+        prune_page_cache(cache_path.parent)
     except OSError as exc:
         logger.debug("Could not cache a searchable page: %s", exc)
     return data

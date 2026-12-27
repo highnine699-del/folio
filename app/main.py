@@ -15,7 +15,7 @@ from app.config import AppConfig, get_config
 from app.db.session import Database, open_database
 from app.errors import FolioError
 from app.logging_setup import setup_logging
-from app.recovery import cleanup_part_files
+from app.recovery import cleanup_orphan_archive_files, cleanup_part_files
 from app.security.permissions import SYSTEM_ACTOR
 from app.services.ai_settings_service import AiSettingsService
 from app.services.archive_service import ArchiveService
@@ -102,6 +102,23 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         )
     audit = AuditService(factory)
     settings = SettingsService(factory)
+    try:
+        archive_roots = [config.archive_dir]
+        try:
+            archive_value = settings.get(SYSTEM_ACTOR, "archive_root")
+        except FolioError:
+            archive_value = ""
+        if archive_value:
+            archive_roots.append(Path(archive_value).expanduser())
+        removed_orphans = cleanup_orphan_archive_files(factory, archive_roots)
+        if removed_orphans:
+            logging.getLogger("folio.main").info(
+                "Removed %s archive files with no database row", removed_orphans
+            )
+    except Exception as exc:  # noqa: BLE001 - cleanup must never block startup
+        logging.getLogger("folio.main").debug(
+            "Archive cleanup skipped: %s", type(exc).__name__
+        )
     users = UserService(factory, settings, audit)
     jobs = JobService(factory, audit)
     ingest = IngestService(factory, audit, jobs, config, settings=settings)
@@ -276,8 +293,15 @@ def _leave_session(
     idle: IdleLocker | None,
     *,
     locked: bool,
-) -> None:
-    """Close the main window, stop the watcher and show the sign-in screen."""
+) -> bool:
+    """Close the main window, stop the watcher and show the sign-in screen.
+
+    Returns False without changing anything while a background task is still
+    running. The caller asks the user to wait and tries again after it ends.
+    """
+    if main_window.is_busy():
+        main_window.show_wait_message()
+        return False
     if idle is not None:
         idle.stop()
     if not locked and actor is not None:
@@ -296,6 +320,7 @@ def _leave_session(
     if main_window in windows:
         windows.remove(main_window)
     main_window.close()
+    return True
 
 
 def _show_sign_in(
@@ -378,17 +403,24 @@ def main(argv: list[str] | None = None) -> int:
     windows: list = []
     idle = IdleLocker()
 
+    from PySide6.QtCore import QTimer
+
     def _on_idle() -> None:
         for widget in tuple(windows):
             if isinstance(widget, MainWindow):
-                _leave_session(
+                if widget.is_busy():
+                    widget.show_wait_message()
+                    QTimer.singleShot(300, _on_idle)
+                    return
+                if not _leave_session(
                     context,
                     getattr(widget, "_actor", None),
                     windows,
                     widget,
                     idle,
                     locked=True,
-                )
+                ):
+                    QTimer.singleShot(300, _on_idle)
                 break
 
     idle.locked.connect(_on_idle)

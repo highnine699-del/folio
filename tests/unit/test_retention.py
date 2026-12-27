@@ -134,3 +134,45 @@ def test_shared_original_is_kept_for_another_document(context, boss, tmp_path):
         source = session.query(SourceFile).first()
         assert source is not None
         assert (context.config.data_root / source.original_path).is_file()
+
+
+def _page_cache_entries(context, document_id):
+    from app.db.models import DocumentFile
+    from app.pipeline import ocr
+
+    with context.db.session() as session:
+        rows = (
+            session.query(DocumentFile.file_path)
+            .filter(DocumentFile.document_id == document_id)
+            .filter(DocumentFile.file_role.in_(("page_render", "page_enhanced")))
+            .all()
+        )
+    cache_dir = ocr.page_cache_dir(context.config.data_root)
+    entries = []
+    for (file_path,) in rows:
+        image_path = (context.config.data_root / file_path).resolve()
+        entry = ocr.page_cache_entry(cache_dir, image_path, "eng")
+        if entry.is_file():
+            entries.append(entry)
+    return entries
+
+
+def test_remove_clears_the_cached_page_pdfs_of_that_document(context, boss, tmp_path):
+    first_pdf = make_pdf(
+        tmp_path / "fees.pdf", pages=1, text="Fee Payment Receipt Accounts 12/03/2026"
+    )
+    second_pdf = make_pdf(
+        tmp_path / "memo.pdf", pages=1, text="Registrar Memorandum 2026"
+    )
+    first = context.ingest.import_file(boss, str(first_pdf))
+    second = context.ingest.import_file(boss, str(second_pdf))
+    assert first.status == "done" and second.status == "done"
+    first_entries = _page_cache_entries(context, first.document_id)
+    second_entries = _page_cache_entries(context, second.document_id)
+    assert len(first_entries) == 1
+    assert len(second_entries) == 1
+
+    context.retention.remove_document_files(boss, first.document_id, "lawful request")
+
+    assert not any(entry.exists() for entry in first_entries)
+    assert second_entries[0].is_file()

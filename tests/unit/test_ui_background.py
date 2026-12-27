@@ -826,3 +826,115 @@ def test_viewer_remove_document_runs_in_background(qtbot, boss, qapp):
         assert screen.open_folder_button.isEnabled() is False
     finally:
         tasks.shutdown(wait=True)
+
+
+# -- Closing or locking during archive -----------------------------------
+
+def _slow_archive_fixture(qtbot, context, boss, qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    context.theme.apply(qapp)
+    archive_root = tmp_path / "archive"
+    context.settings.set(SYSTEM_ACTOR, "archive_root", str(archive_root))
+    pdf = make_pdf(
+        tmp_path / "fees.pdf", pages=1, text="Fee Payment Receipt Accounts 12/03/2026"
+    )
+    job = context.ingest.import_file(boss, str(pdf))
+    assert job.status == "done"
+    window = MainWindow(
+        ingest=context.ingest,
+        tasks=context.tasks.submit,
+        actor=boss,
+        scan_folder=str(tmp_path / "incoming"),
+        watching=True,
+        reading=context.reading,
+        review=context.review,
+        split=context.split,
+        search=context.search,
+        settings=context.settings,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.open_review(job.document_id)
+    screen = window.current_screen()
+    assert isinstance(screen, ReviewScreen)
+
+    def slow_archive(actor, document_id, *, progress=None):
+        if progress is not None:
+            progress(1, 1)
+        time.sleep(1.3)
+        return ArchiveResult(
+            document_id=document_id,
+            folder_path="Accounts/2026/Receipt",
+            file_name="Accounts_Receipt_20260312_Fee.pdf",
+            archive_path="Accounts/2026/Receipt/Accounts_Receipt_20260312_Fee.pdf",
+            sha256="0" * 64,
+        )
+
+    monkeypatch.setattr(context.archive, "archive", slow_archive)
+    qtbot.mouseClick(screen.approve_button, Qt.MouseButton.LeftButton)
+    assert screen._busy is True
+    assert window.is_busy() is True
+    return window, screen, QMessageBox
+
+
+def test_close_during_archive_asks_to_wait_and_keeps_the_window_open(
+    qtbot, context, boss, qapp, tmp_path, monkeypatch
+):
+    window, screen, QMessageBox = _slow_archive_fixture(
+        qtbot, context, boss, qapp, tmp_path, monkeypatch
+    )
+    dialogs: list[str] = []
+
+    def fake_information(_parent, _title, text, *args, **kwargs):
+        dialogs.append(text)
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(fake_information))
+
+    assert window.close() is False
+    assert window.isVisible() is True
+    assert dialogs == [t("please_wait_close")]
+    assert window.statusBar().currentMessage() == t("please_wait_task")
+    qtbot.waitUntil(lambda: screen._busy is False, timeout=6000)
+
+    assert window.is_busy() is False
+    closed = window.close()
+    if not closed:
+        qtbot.wait(50)
+    assert window.isVisible() is False
+
+
+def test_lock_during_archive_waits_until_archive_finishes(
+    qtbot, context, boss, qapp, tmp_path, monkeypatch
+):
+    from app.main import _leave_session
+    from app.ui.screens.signin import SignInScreen
+
+    window, screen, _QMessageBox = _slow_archive_fixture(
+        qtbot, context, boss, qapp, tmp_path, monkeypatch
+    )
+    windows = [window]
+
+    assert (
+        _leave_session(context, boss, windows, window, None, locked=True) is False
+    )
+    assert window.isVisible() is True
+    assert window in windows
+    assert window.current_screen() is screen
+    assert window.statusBar().currentMessage() == t("please_wait_task")
+
+    qtbot.waitUntil(lambda: screen._busy is False, timeout=6000)
+    try:
+        assert (
+            _leave_session(context, boss, windows, window, None, locked=True) is True
+        )
+        assert window.isVisible() is False
+        assert window not in windows
+        signins = [widget for widget in windows if isinstance(widget, SignInScreen)]
+        assert len(signins) == 1
+    finally:
+        for widget in windows:
+            if widget is not window:
+                widget.close()
+                widget.deleteLater()

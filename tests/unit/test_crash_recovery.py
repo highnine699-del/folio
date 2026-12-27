@@ -107,3 +107,36 @@ def test_stale_part_files_are_removed_on_startup(tmp_path):
     assert not stale_original.exists()
     assert not stale_derivative.exists()
     assert kept.read_bytes() == b"real original"
+
+
+def test_startup_removes_archive_files_with_no_database_row(data_root, tmp_path):
+    ctx = build_context(data_root)
+    try:
+        ctx.users.create_first_supervisor(SYSTEM_ACTOR, "Ada Boss", "2468")
+        actor = ctx.users.sign_in("Ada Boss", "2468")
+        archive_root = tmp_path / "archive"
+        ctx.settings.set(SYSTEM_ACTOR, "archive_root", str(archive_root))
+        pdf = make_pdf(
+            tmp_path / "fees.pdf", text="Fee Payment Receipt Accounts 12/03/2026"
+        )
+        job = ctx.ingest.import_file(actor, str(pdf))
+        assert job.status == "done"
+        result = ctx.review.approve(actor, job.document_id)
+        archived = archive_root / result.archive_path
+        assert archived.is_file()
+        orphan = archive_root / "Accounts" / "2026" / "Receipt" / "orphan.pdf"
+        orphan.parent.mkdir(parents=True, exist_ok=True)
+        orphan.write_bytes(b"%PDF-1.4 orphan")
+        stray_default = ctx.config.archive_dir / "stray.pdf"
+        stray_default.write_bytes(b"%PDF-1.4 stray")
+    finally:
+        ctx.close()
+
+    ctx2 = build_context(data_root)
+    try:
+        assert not orphan.exists()
+        assert not stray_default.exists()
+        assert archived.is_file()
+        assert ctx2.config.archive_dir.is_dir()
+    finally:
+        ctx2.close()

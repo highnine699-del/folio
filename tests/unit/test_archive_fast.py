@@ -230,3 +230,27 @@ def test_make_searchable_pdf_progress_jpeg_quality_and_searchable_text(tmp_path)
     assert cache_dir.is_dir()
     assert len(list(cache_dir.glob("*.pdf"))) == 2
     assert "cache" not in str(out.parent)
+
+
+def test_page_cache_cap_removes_oldest_entries_first(tmp_path, monkeypatch):
+    import os
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    files = []
+    for index in range(4):
+        path = cache_dir / f"page-{index}.pdf"
+        path.write_bytes(b"x" * 100)
+        stamp = 1_700_000_000 + index * 10
+        os.utime(path, (stamp, stamp))
+        files.append(path)
+    monkeypatch.setattr(ocr, "PAGE_CACHE_MAX_BYTES", 250)
+
+    removed = ocr.prune_page_cache(cache_dir)
+
+    assert removed == 2
+    assert not files[0].exists()
+    assert not files[1].exists()
+    assert files[2].is_file()
+    assert files[3].is_file()
+    assert sum(path.stat().st_size for path in cache_dir.glob("*.pdf")) <= 250

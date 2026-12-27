@@ -35,6 +35,7 @@ from app.db.models import (
     utcnow,
 )
 from app.errors import FolioError, NotFoundError, ValidationError
+from app.pipeline import ocr
 from app.security.permissions import SYSTEM_ACTOR, ActorContext, authorize
 from app.services.settings_service import SettingsService
 
@@ -225,6 +226,51 @@ class RetentionService:
                 return True
         return False
 
+    def _cache_entries_for_removal(
+        self, session: Session, document_id: int
+    ) -> list[Path]:
+        """Cached page PDFs that no other live document needs."""
+        rows = (
+            session.query(DocumentFile.file_path)
+            .filter(DocumentFile.document_id == document_id)
+            .filter(DocumentFile.file_role.in_(("page_render", "page_enhanced")))
+            .filter(DocumentFile.page_id.is_not(None))
+            .all()
+        )
+        languages = {"eng"}
+        try:
+            configured = self._settings.get(SYSTEM_ACTOR, "ocr_language")
+        except FolioError:
+            configured = ""
+        if configured:
+            languages.add(str(configured))
+        cache_dir = ocr.page_cache_dir(self._config.data_root)
+        entries: list[Path] = []
+        for (file_path,) in rows:
+            other = (
+                session.query(DocumentFile.document_id)
+                .filter(DocumentFile.file_path == file_path)
+                .filter(DocumentFile.document_id != document_id)
+                .all()
+            )
+            if any(not self._removed(session, other_id) for (other_id,) in other):
+                continue
+            image_path = (self._config.data_root / file_path).resolve()
+            for language in sorted(languages):
+                entries.append(ocr.page_cache_entry(cache_dir, image_path, language))
+        return entries
+
+    def _clear_page_cache(self, entries: list[Path]) -> int:
+        removed = 0
+        for entry in entries:
+            try:
+                if entry.is_file():
+                    entry.unlink()
+                    removed += 1
+            except OSError as exc:
+                logger.debug("Could not clear a cached page: %s", exc)
+        return removed
+
     # -- public contract (specification 16.6) -----------------------------
     @authorize("run_retention")
     def preview_removal(self, actor: ActorContext, document_id: int) -> RemovalPlan:
@@ -248,6 +294,9 @@ class RetentionService:
             if document is None:
                 raise NotFoundError(strings.t("error_not_found"))
             plan = self._build_plan(session, document)
+            cache_entries = (
+                [] if plan.already_removed else self._cache_entries_for_removal(session, document_id)
+            )
         if plan.already_removed:
             raise ValidationError(strings.t("retention_already_removed"))
 
@@ -365,6 +414,9 @@ class RetentionService:
                 raise
             raise FolioError(strings.t("error_retention_failed"), retryable=True) from exc
 
+        cleared = self._clear_page_cache(cache_entries)
+        if cleared:
+            logger.info("Cleared %s cached page files for document %s", cleared, document_id)
         return self.preview_removal(actor, document_id)
 
     @authorize("run_retention")

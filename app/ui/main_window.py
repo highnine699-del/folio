@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QMainWindow, QStackedWidget, QWidget
+from PySide6.QtWidgets import QMainWindow, QMessageBox, QStackedWidget, QWidget
 
 from app.ui.screens.assistant import AssistantScreen
 from app.ui.screens.automations import AutomationsScreen
@@ -161,6 +161,28 @@ class MainWindow(QMainWindow):
             screen.back_requested.connect(self.go_home)
             self.placeholders[key] = screen
             self.stack.addWidget(screen)
+
+    def is_busy(self) -> bool:
+        """True while any screen has a background task in progress."""
+        for index in range(self.stack.count()):
+            screen = self.stack.widget(index)
+            if getattr(screen, "_busy", False):
+                return True
+            if getattr(screen, "_reorganise_busy", False):
+                return True
+        return False
+
+    def show_wait_message(self) -> None:
+        """Tell the user to wait until the running task ends."""
+        self.statusBar().showMessage(t("please_wait_task"))
+
+    def closeEvent(self, event) -> None:
+        if self.is_busy():
+            self.show_wait_message()
+            QMessageBox.information(self, t("app_title"), t("please_wait_close"))
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def open_section(self, key: str) -> None:
         if key == "scan":

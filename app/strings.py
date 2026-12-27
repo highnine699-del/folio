@@ -629,6 +629,8 @@ TEXT: dict[str, str] = {
     "assistant_thinking": "Looking for an answer. Please wait.",
     "automations_running": "Running the automation. Please wait.",
     "viewer_removing": "Removing the files. Please wait.",
+    "please_wait_task": "Please wait until the current task finishes.",
+    "please_wait_close": "Please wait until the current task finishes before you close Folio.",
 }
 
 

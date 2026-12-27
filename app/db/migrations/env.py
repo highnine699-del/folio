@@ -6,6 +6,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from app.db.models import Base
+from app.db.session import SQLITE_BUSY_TIMEOUT_SECONDS, configure_sqlite_engine
 
 config = context.config
 target_metadata = Base.metadata
@@ -26,7 +27,12 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     url = config.get_main_option("sqlalchemy.url")
-    connectable = create_engine(url, poolclass=pool.NullPool)
+    connectable = create_engine(
+        url,
+        poolclass=pool.NullPool,
+        connect_args={"timeout": SQLITE_BUSY_TIMEOUT_SECONDS},
+    )
+    configure_sqlite_engine(connectable)
     with connectable.connect() as connection:
         context.configure(
             connection=connection,

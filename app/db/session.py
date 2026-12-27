@@ -14,24 +14,39 @@ from app.resources import alembic_ini_path, migrations_dir
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
+# Wait at least 5 seconds when another connection holds a write lock.
+SQLITE_BUSY_TIMEOUT_MS = 10000
+SQLITE_BUSY_TIMEOUT_SECONDS = SQLITE_BUSY_TIMEOUT_MS / 1000.0
+
+
+def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+    """Set foreign keys, WAL and the busy timeout on every new connection."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    finally:
+        cursor.close()
+
+
+def configure_sqlite_engine(engine: Engine) -> Engine:
+    """Attach the SQLite pragma hook to any engine (app or migrations)."""
+    event.listen(engine, "connect", _set_sqlite_pragmas)
+    return engine
+
 
 def make_engine(db_path: Path | str) -> Engine:
-    """Create a SQLite engine with foreign keys on and WAL journal mode."""
+    """Create a SQLite engine with foreign keys on, WAL and a busy timeout."""
     engine = create_engine(
         f"sqlite:///{Path(db_path)}",
-        connect_args={"check_same_thread": False},
+        connect_args={
+            "check_same_thread": False,
+            "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+        },
         future=True,
     )
-
-    @event.listens_for(engine, "connect")
-    def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
-        cursor = dbapi_connection.cursor()
-        try:
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA journal_mode=WAL")
-        finally:
-            cursor.close()
-
+    configure_sqlite_engine(engine)
     return engine
 
 
