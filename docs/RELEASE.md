@@ -22,8 +22,11 @@ with the real value anyway.
 4. Build the frozen app and installer on Windows (see `packaging/README.md`).
 5. Run the Windows acceptance checklist below on a clean Windows PC.
 6. Run the live Gmail test below against your own test Google account.
-7. Until the Phase 12 security gate (encryption at rest, key recovery, tested
-   backup and restore) passes, ship for demos and pilots with test data only.
+7. Backup and restore are built and tested (`docs/BACKUP.md`). Encryption at
+   rest and key recovery are not built (`docs/ENCRYPTION.md`). Until the
+   Phase 12 security gate passes, ship for demos and pilots with test data
+   only, unless the Folio PC and backup drives use BitLocker and the office
+   accepts that control in writing.
 
 ## Windows acceptance checklist (item 2)
 
@@ -59,6 +62,12 @@ the first run as the acceptance test.
       plain file contains them).
 - [ ] `install_windows.bat` (git-based setup, no installer) works on a fresh
       Windows PC.
+- [ ] Backup: Settings → Backup → Back up now writes one zip. Run `python -m
+      app.main restore --source <zip> --target <empty folder>` and check that
+      sign-in, Find a Document and one viewer page work on the restored
+      folder (start Folio with `FOLIO_DATA_DIR` set to it). Try a damaged copy
+      of the zip and check that the restore is refused and the folder stays
+      empty.
 
 ## Code signing (item 10)
 

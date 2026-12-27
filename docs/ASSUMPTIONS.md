@@ -239,10 +239,11 @@ option that fits the specification.
 - A reviewer can correct every field on the Review Studio before approval.
 
 ### A-031 AI provider scope in Phase 3
-- Only the provider interface, the strict JSON check and the `none` provider
-  are built. Setting `ai_provider` to `gemini` or `ollama` shows the plain
-  not-ready message in the log and the rule suggestions are used. The real
-  providers arrive with the assistant work in a later phase.
+- Phase 3 needs only the provider interface, the strict JSON check and the
+  `none` provider. Real `gemini` and `ollama` providers and the zero-cost
+  rules were added later; see D-042 and D-043. A bad or unavailable provider
+  still falls back to the rule suggestions. The document privacy switch
+  `allow_ai_read_documents` (default off) guards this path.
 - An AI reply may suggest title, document type, department, date and a
   confidence value. Folder and file name are always computed from those
   fields by the section 7 rules, never taken from the AI.
@@ -369,3 +370,24 @@ option that fits the specification.
 - Two actions were added to the permission matrix: `reorganise_folder`
   (operator, supervisor) and `sign_out` (operator, supervisor).
 - A `lock_after_minutes` value of 0 turns the idle lock off.
+
+## Phase 12 — backup and restore
+
+- A backup is one zip file chosen by the supervisor. The destination folder
+  is not stored as a setting; Settings shows a folder line that starts at the
+  user's home folder `Folio Backups`.
+- `settings/google_client.json` is left out of a backup because it is an OAuth
+  client secret. Keyring secrets are never in files. Logs, the incoming
+  folder, the recycle folder, generated letters and the page cache are left
+  out as temporary or output data.
+- A restore goes only into a data folder with no Folio data, never over the
+  running app's own data folder. The restored `archive_root` is reset to an
+  empty value so the restored `archive` folder is used, even when the old
+  archive root was on another drive.
+- Restoring needs a supervisor PIN from the database inside the backup; the
+  live data folder is not needed. The restored audit log gets one `admin` row
+  `restore_backup`.
+- `manage_backup` is a new supervisor-only permission row. It is not in the
+  section 16.6 matrix, which has no backup row.
+- Encryption at rest and key recovery are not implemented; see
+  `docs/ENCRYPTION.md`. The backup is a plain zip.

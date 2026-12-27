@@ -49,6 +49,7 @@ class MainWindow(QMainWindow):
         ai_settings: Any = None,
         settings: Any = None,
         retention: Any = None,
+        backup: Any = None,
         split: Any = None,
         reorganise: Any = None,
         users: Any = None,
@@ -73,6 +74,7 @@ class MainWindow(QMainWindow):
         self._ai_settings_service = ai_settings
         self._settings_service = settings
         self._retention_service = retention
+        self._backup_service = backup
         self._users_service = users
         self._theme = theme
         self._actor = actor
@@ -150,6 +152,7 @@ class MainWindow(QMainWindow):
             theme=theme,
             users=users,
             config=config,
+            backup=backup,
             tasks=tasks,
         )
         self.settings.back_requested.connect(self.go_home)

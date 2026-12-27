@@ -22,6 +22,7 @@ from app.services.archive_service import ArchiveService
 from app.services.assistant_service import AssistantService
 from app.services.audit_service import AuditService
 from app.services.automation_service import AutomationService
+from app.services.backup_service import BackupService
 from app.services.connector_service import ConnectorService
 from app.services.ingest_service import IngestService
 from app.services.job_service import JobService
@@ -59,6 +60,7 @@ class AppContext:
     archive: ArchiveService
     review: ReviewService
     retention: RetentionService
+    backup: BackupService
     split: SplitService
     reorganise: ReorganiseService
     search: SearchService
@@ -126,6 +128,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
     archive = ArchiveService(factory, config, settings)
     review = ReviewService(factory, config, settings, audit, archive)
     retention = RetentionService(factory, config, settings, audit)
+    backup = BackupService(factory, config, settings, audit)
     split = SplitService(factory, config, settings, audit)
     reorganise = ReorganiseService(config, settings, ingest, archive, audit)
     search = SearchService(factory, config, settings, audit)
@@ -173,6 +176,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
         archive=archive,
         review=review,
         retention=retention,
+        backup=backup,
         split=split,
         reorganise=reorganise,
         search=search,
@@ -199,6 +203,7 @@ def build_context(data_root: Path | str | None = None) -> AppContext:
             archive,
             review,
             retention,
+            backup,
             split,
             reorganise,
             search,
@@ -266,6 +271,7 @@ def _open_main_window(
         ai_settings=context.ai_settings,
         settings=context.settings,
         retention=context.retention,
+        backup=context.backup,
         reorganise=context.reorganise,
         users=context.users,
         theme=context.theme,
@@ -386,6 +392,14 @@ def main(argv: list[str] | None = None) -> int:
         from app.cli import run_rebuild_index
 
         return run_rebuild_index(args[1:])
+    if args and args[0] == "backup":
+        from app.cli import run_backup
+
+        return run_backup(args[1:])
+    if args and args[0] in ("restore", "restore-backup"):
+        from app.cli import run_restore
+
+        return run_restore(args[1:])
     from PySide6.QtWidgets import QApplication
 
     from app.ui.idle import IdleLocker

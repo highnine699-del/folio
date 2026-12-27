@@ -1,6 +1,6 @@
 # Folio Security Notes
 
-Security as built through Phase 11 (hardening), excluding encryption at rest, key recovery and backup/restore (Phase 12).
+Security as built through Phase 11 (hardening) and Phase 12 backup and restore. Encryption at rest and key recovery are not built yet; see `docs/ENCRYPTION.md`.
 
 ## Roles
 
@@ -153,15 +153,42 @@ Security as built through Phase 11 (hardening), excluding encryption at rest, ke
   change files, or attach a debugger. PINs and the audit log deter casual
   access and record what staff did; they are not a defence against a local
   administrator.
-- **Encryption at rest is not built yet.** It is designed now and implemented
-  in Phase 12 (the security gate). Until that gate passes, Folio is for demos
-  and pilots with test data only. Do not store real institutional or personal
-  records in it.
+- **Encryption at rest is not built yet.** The approach and the key recovery
+  procedure are recorded in `docs/ENCRYPTION.md`. BitLocker (or device
+  encryption) on the Folio computer and backup drives is the deployment
+  control until the code gate is built. Until that gate passes, Folio is for
+  demos and pilots with test data only. Do not store real institutional or
+  personal records in it.
 - The archive is a plain folder of files so staff can browse it by hand. File
   system permissions on that folder are the operating system's job.
 - Version 1 is for one Windows computer. A database or archive on a shared
   network folder is not supported.
-- Backup and restore are Phase 12 work.
+
+## Backup and restore (Phase 12, part 1)
+
+- Only a supervisor can use `BackupService` (`manage_backup`): `create_backup`,
+  `verify_backup` and `restore_backup`. The Settings screen has a Backup
+  section, and the command line has `backup` and `restore`.
+- A backup is a zip with `manifest.json` (sizes, SHA-256 hashes, row counts),
+  a consistent database copy made with the SQLite backup API, `originals`,
+  `derivatives`, `archive`, `templates` and plain `settings` files.
+- Excluded on purpose: `settings/google_client.json` (the Google client
+  secret), keyring secrets (Google tokens, Gemini key), logs, the incoming
+  folder, the recycle folder, generated letters and the page cache.
+- Every new backup is read back and verified before it is reported: every
+  hash and size, the database integrity check, the required tables and the
+  row counts. A failed check removes the file.
+- Restore checks the whole backup in a staging folder before moving any file.
+  Paths with `..`, absolute paths, drive letters or other top folders are
+  refused. It goes only into a folder without Folio data, and the running app
+  refuses to replace its own data folder. A failed move rolls back so no
+  partial restore stays.
+- The restored archive folder is the `archive` folder inside the restored
+  data folder (`archive_root` is reset). The restored audit log gets one
+  `admin` row `restore_backup`; audit and provenance history survive.
+- A backup is **not encrypted**. It holds document text and Argon2id PIN
+  hashes. Keep it on an encrypted drive and limit access. See
+  `docs/BACKUP.md`.
 
 ## Retention and deletion (Phase 11 / section 11)
 

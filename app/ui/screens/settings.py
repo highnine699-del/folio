@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -62,6 +63,7 @@ class SettingsScreen(QWidget):
         theme: Any = None,
         users: Any = None,
         config: Any = None,
+        backup: Any = None,
         tasks: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(parent)
@@ -72,6 +74,7 @@ class SettingsScreen(QWidget):
         self._theme = theme
         self._users = users
         self._config = config
+        self._backup = backup
         self._tasks = tasks
         self._user_items: list[Any] = []
         self._busy = False
@@ -104,6 +107,8 @@ class SettingsScreen(QWidget):
         self._build_lock_section(layout)
         # -- users -------------------------------------------------------
         self._build_users_section(layout)
+        # -- backup ------------------------------------------------------
+        self._build_backup_section(layout)
         # -- AI helper ---------------------------------------------------
         self._build_ai_section(layout)
         # -- about -------------------------------------------------------
@@ -255,6 +260,31 @@ class SettingsScreen(QWidget):
         self.users_message.setWordWrap(True)
         layout.addWidget(self.users_message)
 
+    def _build_backup_section(self, layout: QVBoxLayout) -> None:
+        self._section_heading(layout, "settings_backup_heading")
+        self.backup_hint = QLabel(t("settings_backup_hint"))
+        self.backup_hint.setObjectName("mutedText")
+        self.backup_hint.setWordWrap(True)
+        layout.addWidget(self.backup_hint)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.backup_folder_input = QLineEdit()
+        self.backup_folder_input.setObjectName("settingsBackupFolderInput")
+        self.backup_folder_input.setAccessibleName(t("settings_backup_folder_label"))
+        self.backup_folder_input.setText(str(Path.home() / "Folio Backups"))
+        row.addWidget(self.backup_folder_input, 1)
+        self.backup_button = QPushButton(t("settings_backup_button"))
+        self.backup_button.setObjectName("settingsBackupButton")
+        self.backup_button.clicked.connect(self.make_backup)
+        row.addWidget(self.backup_button)
+        layout.addLayout(row)
+
+        self.backup_message = QLabel("")
+        self.backup_message.setObjectName("messageText")
+        self.backup_message.setWordWrap(True)
+        layout.addWidget(self.backup_message)
+
     def _build_ai_section(self, layout: QVBoxLayout) -> None:
         self.ai_heading = QLabel(t("settings_ai_heading"))
         self.ai_heading.setObjectName("subheading")
@@ -361,6 +391,8 @@ class SettingsScreen(QWidget):
             self.add_user_button,
             self.new_pin_input,
             self.reset_pin_button,
+            self.backup_folder_input,
+            self.backup_button,
         ):
             widget.setEnabled(self._is_supervisor)
         self.users_list.setEnabled(self._is_supervisor)
@@ -374,6 +406,8 @@ class SettingsScreen(QWidget):
         self.save_button.setEnabled(not busy and self._is_supervisor)
         self.test_button.setEnabled(not busy and self._is_supervisor)
         self.copy_diagnostics_button.setEnabled(not busy)
+        self.backup_button.setEnabled(not busy and self._is_supervisor)
+        self.backup_folder_input.setEnabled(not busy and self._is_supervisor)
 
     def _show_diagnostics_failed(self) -> None:
         self.diagnostics_message.setText(t("settings_diagnostics_failed"))
@@ -402,6 +436,19 @@ class SettingsScreen(QWidget):
         elif kind == "test_error":
             self._set_busy(False)
             self._show_message(str(payload))
+        elif kind == "backed_up":
+            self._set_busy(False)
+            info = payload
+            self.backup_message.setText(
+                t(
+                    "settings_backup_done",
+                    path=str(getattr(info, "path", "")),
+                    files=int(getattr(info, "file_count", 0)),
+                )
+            )
+        elif kind == "backup_error":
+            self._set_busy(False)
+            self.backup_message.setText(str(payload))
 
     def copy_diagnostics(self) -> str:
         """Copy version, self-test result and the last log lines. No secrets."""
@@ -509,6 +556,33 @@ class SettingsScreen(QWidget):
             return
         self.new_pin_input.clear()
         self.users_message.setText(t("settings_reset_pin_done"))
+
+    # -- backup -----------------------------------------------------------
+    def make_backup(self) -> None:
+        if self._backup is None or self._actor is None:
+            self.backup_message.setText(t("settings_sections_supervisor_only"))
+            return
+        if self._busy:
+            return
+        folder = self.backup_folder_input.text().strip() or str(
+            Path.home() / "Folio Backups"
+        )
+        self.backup_message.setText(t("settings_backup_working"))
+        self._set_busy(True)
+        submit(self._tasks, self._backup_worker, folder)
+        self._results.drain()
+
+    def _backup_worker(self, folder: str) -> None:
+        try:
+            info = self._backup.create_backup(self._actor, folder)
+        except FolioError as exc:
+            self._results.put("backup_error", exc.message)
+            return
+        except Exception:
+            logger.exception("Backup task failed")
+            self._results.put("backup_error", t("error_backup_write"))
+            return
+        self._results.put("backed_up", info)
 
     # -- AI helper --------------------------------------------------------
     def _show_message(self, message: str) -> None:

@@ -4,7 +4,7 @@ Folio is a desktop app for small offices. It brings paper and email attachments 
 
 It is built with Python and PySide6. It has no server. All data stays on one computer.
 
-> Status: Phases 0 to 10 of the master specification are built. Phase 11 work (packaging scripts, crash recovery, sign-out lock, version stamp, retention, docs) is in progress; the Windows installer has not been run on a real Windows PC yet (see `docs/RELEASE.md`). Encryption at rest, key recovery and tested backup and restore (Phase 12) are not built. Folio is for demos and test data only until the security gate is met.
+> Status: Phases 0 to 11 of the master specification are built. Phase 12 backup and restore are built and tested (see `docs/BACKUP.md`). Encryption at rest and key recovery are not built (see `docs/ENCRYPTION.md`). The Windows installer has not been run on a real Windows PC yet (see `docs/RELEASE.md`). Folio is for demos and test data only until the security gate is met.
 
 ## What works today
 
@@ -20,6 +20,7 @@ It is built with Python and PySide6. It has no server. All data stays on one com
 - **Retention (supervisor).** Remove Document Files in the viewer moves the archive copy, derivatives and stored original (when no other document uses it) to the recycle folder, clears the identifying fields and keeps the history with an audit row that names only the document id.
 - **Splitting and reorganising (Phase 10).** Review Studio proposes page ranges for a pile of pages (blank separator pages, separator sheets, layout changes) and applies the split in one transaction. Reorganise a Folder previews where each file will be filed, imports one job per file, archives the files and never changes the chosen folder.
 - **Crash recovery.** Unfinished jobs resume at sign-in; interrupted automation runs are marked stopped; stale `.part` files are removed at startup.
+- **Backup and restore (supervisor).** Settings → Backup makes one verified zip with the database, originals, working files, archive and letter templates. `restore` puts a backup into an empty data folder after checking every hash. Logs, the recycle folder and keyring secrets are not in a backup.
 
 ## Requirements
 
@@ -59,7 +60,7 @@ Dependencies are pinned in `requirements.lock`. The app uses `opencv-python-head
 python -m app.main
 ```
 
-On first run, Folio creates its data folders under the user data folder (or `FOLIO_DATA_DIR` if set) and shows the setup wizard. Data folders: `originals`, `derivatives`, `archive`, `incoming`, `templates`, `letters`, `logs`, `db`.
+On first run, Folio creates its data folders under the user data folder (or `FOLIO_DATA_DIR` if set) and shows the setup wizard. Data folders: `originals`, `derivatives`, `archive`, `incoming`, `templates`, `letters`, `logs`, `db`, `settings`, `recycle`.
 
 Show the version:
 
@@ -71,6 +72,13 @@ Rebuild the search index:
 
 ```bash
 python -m app.main rebuild-index --user "Supervisor Name"
+```
+
+Make a backup and restore it into an empty data folder:
+
+```bash
+python -m app.main backup --user "Supervisor Name" --dest "D:\FolioBackups"
+python -m app.main restore --source "D:\FolioBackups\folio-backup-<stamp>.zip" --target "C:\FolioRestored"
 ```
 
 Run the self-test on Windows (or any machine):
@@ -125,6 +133,8 @@ All user-facing text lives in `app/strings.py`. Services never import UI code.
 - [Decisions](docs/DECISIONS.md)
 - [Assumptions](docs/ASSUMPTIONS.md)
 - [Security](docs/SECURITY.md)
+- [Backup evaluation note](docs/BACKUP.md)
+- [Encryption decision note](docs/ENCRYPTION.md)
 - [Release notes and checklist](docs/RELEASE.md)
 - [Windows packaging](packaging/README.md)
 

@@ -951,3 +951,56 @@ build:
   (`app/diagnostics.py`): version, self-test result and the last 100 log
   lines, with key/token/email scrubbing. No document or email text is added.
 - Version is `0.9.0`. `LICENSE` and `pyproject.toml` use "All rights reserved".
+
+## Phase 12 — Backup, restore and the encryption decision
+
+### D-052 Backup and restore
+- `app/services/backup_service.py` adds `BackupService` under the new
+  supervisor-only permission `manage_backup`: `create_backup`,
+  `verify_backup` and `restore_backup`. Module functions
+  `verify_backup_archive` and `restore_backup_files` are shared with the
+  command line.
+- A backup is one zip: `manifest.json` (format 1, version, time, actor name,
+  row counts, skipped list, size and SHA-256 for every file), `db/folio.db`
+  (SQLite backup API snapshot, so WAL data is included), `originals`,
+  `derivatives`, `archive` (by archive path, also when the archive root is
+  outside the data folder), `templates` and plain `settings` files.
+  `settings/google_client.json`, the keyring, logs, incoming, recycle,
+  letters output and the page cache are excluded. `.part` files are never
+  included. The zip is written under a `.part` name, read back and verified
+  (hashes, sizes, `PRAGMA integrity_check`, required tables, row counts) and
+  only then renamed. `create_backup` writes an `admin` audit row.
+- `verify_backup` checks a file without changing any data folder. Rows and
+  hashes must match the manifest or the plain `error_backup_invalid` message
+  is shown.
+- Restore verifies and unpacks to a staging folder first. Member paths must be
+  safe (no `..`, no absolute path, no drive letter, known top folders). The
+  target must hold no Folio data (no users, documents, source files or audit
+  rows in its database, no files under `originals`, `derivatives`, `archive`
+  or `templates`) and the running app refuses to restore over its own data
+  root. Files move into the target, the database goes in last through a
+  `.restore-part` rename, and any `OSError` moves the files back so no partial
+  restore stays. The restored database gets `archive_root` reset to empty and
+  one `admin` audit row `restore_backup`.
+- Command line: `python -m app.main backup [--user NAME] [--dest FOLDER]` and
+  `python -m app.main restore --source ZIP [--target FOLDER] [--user NAME]`.
+  `restore` checks the backup, signs the supervisor in against the database
+  inside a temporary copy of the backup (so no PIN is needed from the live
+  folder and none is accepted as an argument), then restores. The default
+  target is the current data folder.
+- Settings has a Backup section (folder line, Back up now, result message)
+  that runs off the UI thread; operators see it disabled.
+- Tests: `tests/unit/test_backup.py` (zip contents and exclusions, damaged
+  backups, restore into a clean folder with history, archive and search,
+  refusal of live or non-empty targets, rollback, operator denial, both
+  commands, Settings button). The manual Windows restore check is added to
+  `docs/RELEASE.md` and has not been run on Windows.
+
+### D-053 Backup evaluation and encryption decision notes
+- `docs/BACKUP.md` records what a backup holds and leaves out, where and how
+  often to keep one, how restore works and how a restore is proved.
+- `docs/ENCRYPTION.md` records the threat model, four options, the two-step
+  decision (BitLocker as the deployment control now; application-level
+  AES-256-GCM with a keyring key and an offline recovery key plus SQLCipher
+  as the Phase 12 code gate) and the current status. Encryption at rest and
+  key recovery are **not implemented**; the Phase 12 gate stays open.

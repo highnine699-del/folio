@@ -62,6 +62,8 @@ PERMISSIONS: dict[str, dict[str, bool]] = {
     "manage_users": _row(False, True, False),
     "read_audit_log": _row(False, True, False),
     "run_retention": _row(False, True, False),
+    # Phase 12: backup and restore of the database and the file store.
+    "manage_backup": _row(False, True, False),
     # Phase 10: messy-folder reorganiser (part of splitting and reorganising).
     "reorganise_folder": _row(True, True, False),
     # Sign-out for a signed-in user (phase 11 harden).

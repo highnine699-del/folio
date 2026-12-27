@@ -168,6 +168,7 @@ MATRIX_SPOT_CHECKS = [
     ("manage_ai_privacy", {"operator": False, "supervisor": True, "system": False}),
     ("manage_ai_settings", {"operator": False, "supervisor": True, "system": False}),
     ("run_retention", {"operator": False, "supervisor": True, "system": False}),
+    ("manage_backup", {"operator": False, "supervisor": True, "system": False}),
 ]
 
 
