@@ -136,6 +136,7 @@ All user-facing text lives in `app/strings.py`. Services never import UI code.
 - [Backup evaluation note](docs/BACKUP.md)
 - [Encryption decision note](docs/ENCRYPTION.md)
 - [Release notes and checklist](docs/RELEASE.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Windows packaging](packaging/README.md)
 
 ## License

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "freebuff/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux:
+    name: Linux (ruff + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr libgl1 libxkbcommon-x11-0 libxcb-cursor0 libegl1
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Ruff
+        run: ruff check app tests
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest
+
+  windows-test:
+    name: Windows (tests + self-test)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Tesseract
+        run: choco install tesseract -y
+        shell: pwsh
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+        shell: pwsh
+      - name: Ruff
+        run: ruff check app tests
+        shell: pwsh
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest
+        shell: pwsh
+      - name: Self-test
+        run: python -m app.main selftest
+        shell: pwsh
+
+  windows-build:
+    name: Windows (frozen build + installer)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+        shell: pwsh
+      - name: Build
+        run: powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+        shell: pwsh
+      - name: Upload frozen app
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-frozen
+          path: dist/Folio
+          if-no-files-found: ignore
+      - name: Upload installer
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-installer
+          path: packaging/output/Folio-Setup.exe
+          if-no-files-found: ignore
